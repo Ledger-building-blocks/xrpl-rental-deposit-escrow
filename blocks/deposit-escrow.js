@@ -36,7 +36,9 @@ const ASF_DISABLE_MASTER = 4;
 /** Extra XRP (drops) put in the settlement account on top of its reserves, to pay the settlement's own fees. */
 export const SETTLEMENT_FEE_BUFFER = 500000n;
 export const DAY = 86400;
-const MAX_GRACE = 730 * DAY, MIN_GRACE = 60, MAX_PROPOSAL_BYTES = 20000;
+// settle() stops 60 s before the refund opens, so the shortest grace still leaves a minute to settle (for testnet demos;
+// real leases should use days: see termsWarnings)
+const MAX_GRACE = 730 * DAY, MIN_GRACE = 120, SETTLE_MARGIN = 60, MAX_PROPOSAL_BYTES = 20000;
 
 /* ---------- release secret (PREIMAGE-SHA-256 crypto-condition) ----------
    The DER layout is fixed by the crypto-conditions spec for this type; SHA-256 comes from @noble/hashes. */
@@ -189,20 +191,23 @@ export async function confirmReleaseSecret(client, arbiterWallet, { terms, relea
   const r = await submit(client, arbiterWallet, { TransactionType: "AccountSet", Account: arbiterWallet.address, Memos: memo({ t: "secret-ok", v: 1, l: t.leaseId, c: fingerprintOf(t.condition) }) });
   return { hash: r.hash };
 }
-/** Has the arbiter confirmed, from their own account in a validated transaction, holding the right release secret? */
-export async function arbiterConfirmed(client, terms, { maxPages = MAX_PAGES, beforeLedger = -1 } = {}) {
+/** Has the arbiter confirmed, from their own account in a validated transaction, holding the right release secret?
+    With hash, checks that one transaction (a long or flooded history can't hide it); without, searches the history. */
+export async function arbiterConfirmed(client, terms, { maxPages = MAX_PAGES, hash = null } = {}) {
   const t = checkTerms(terms);
   if (!t.arbiter) return true;
+  const ok = (tx, meta, validated) => { const m = tx && readMemo(tx);
+    return validated === true && tx.Account === t.arbiter && tx.TransactionType === "AccountSet" && meta?.TransactionResult === "tesSUCCESS"
+      && m && m.t === "secret-ok" && m.v === 1 && m.l === t.leaseId && m.c === fingerprintOf(t.condition); };
+  if (hash != null) {
+    checkHex(hash, 32, "confirmation hash");
+    let r; try { r = await client.request({ command: "tx", transaction: hash }); } catch (_) { return false; }
+    return ok(r.result.tx_json || r.result, r.result.meta, r.result.validated);
+  }
   let marker;
   for (let page = 0; page < Math.min(maxPages, MAX_PAGES); page++) {
-    // Searched backwards from the deposit's own ledger: the arbiter confirms before the deposit is made, so nothing
-    // sent to the arbiter afterwards (a flood of tiny payments) can push the confirmation out of reach.
-    const r = await client.request({ command: "account_tx", account: t.arbiter, ledger_index_min: -1, ledger_index_max: beforeLedger, limit: 200, marker });
-    for (const e of r.result.transactions || []) {
-      const tx = e.tx_json || e.tx, m = tx && readMemo(tx);
-      if (e.validated === true && tx.Account === t.arbiter && tx.TransactionType === "AccountSet" && e.meta?.TransactionResult === "tesSUCCESS"
-        && m && m.t === "secret-ok" && m.v === 1 && m.l === t.leaseId && m.c === fingerprintOf(t.condition)) return true;
-    }
+    const r = await client.request({ command: "account_tx", account: t.arbiter, ledger_index_min: -1, ledger_index_max: -1, limit: 200, marker });
+    for (const e of r.result.transactions || []) if (ok(e.tx_json || e.tx, e.meta, e.validated)) return true;
     marker = r.result.marker; if (!marker) break;
   }
   return false;
@@ -243,9 +248,8 @@ export async function readDeposit(client, { owner, sequence }) {
 }
 
 /** Everything wrong with a deposit compared with the agreed terms (empty list = it matches). The landlord runs this before handing over keys. */
-export async function depositProblems(client, ref, terms) {
+export async function depositProblems(client, ref, terms, { arbiterConfirmationHash = null, checkArbiter = true } = {}) {
   const t = checkTerms(terms), p = [];
-  let depositLedger = null;
   const e = await readDeposit(client, ref);
   if (!e) return ["no open deposit escrow at that reference"];
   if (e.Account !== t.tenant || ref.owner !== t.tenant) p.push("the deposit isn't from the tenant's account");
@@ -263,16 +267,32 @@ export async function depositProblems(client, ref, terms) {
     if (!j || tx.result.validated !== true || j.TransactionType !== "EscrowCreate" || j.Account !== ref.owner || (j.Sequence || j.TicketSequence) !== ref.sequence)
       p.push("the transaction hash isn't this deposit's validated EscrowCreate");
     else if (!m || m.t !== "deposit" || m.l !== t.leaseId) p.push("the deposit isn't marked with this lease ID");
-    else depositLedger = Number(tx.result.ledger_index ?? j.ledger_index);
   }
   p.push(...await settlementAccountProblems(client, t.settlementAccount, t));
-  if (t.arbiter && !(Number.isSafeInteger(depositLedger) && await arbiterConfirmed(client, t, { beforeLedger: depositLedger }))) p.push("the arbiter hasn't confirmed on-ledger that they hold the right release secret (confirmReleaseSecret)");
+  if (checkArbiter && t.arbiter && !(await arbiterConfirmed(client, t, { hash: arbiterConfirmationHash }))) p.push("the arbiter hasn't confirmed on-ledger that they hold the right release secret (confirmReleaseSecret)");
   return p;
 }
-export async function verifyDeposit(client, ref, terms) {
-  const p = await depositProblems(client, ref, terms);
+/** The landlord's check before handing over the keys: the deposit matches the terms, the settlement account is
+    safe, and (with an arbiter) the arbiter confirmed holding the right release secret. Returns { warnings }: terms that
+    are allowed but worth a second look. Pass arbiterConfirmationHash (the arbiter shares it) to check that by hash. */
+export async function verifyDeposit(client, ref, terms, { arbiterConfirmationHash = null } = {}) {
+  const p = await depositProblems(client, ref, terms, { arbiterConfirmationHash });
   if (p.length) fail("DEPOSIT_MISMATCH", "the deposit doesn't match the terms: " + p.join("; "), { problems: p });
-  return true;
+  return { warnings: termsWarnings(terms) };
+}
+/** What a settlement relies on: the deposit on the ledger matches the terms and the settlement account is safe. The
+    arbiter's confirmation is a check before move-in, not a condition of settling: at settle time the release secret
+    itself is checked. So a late or hidden confirmation can never block a settlement. */
+async function depositOnLedgerOrFail(client, ref, t) {
+  const p = await depositProblems(client, ref, t, { checkArbiter: false });
+  if (p.length) fail("DEPOSIT_MISMATCH", "the deposit doesn't match the terms: " + p.join("; "), { problems: p });
+}
+/** Allowed, but worth a second look before agreeing. */
+export function termsWarnings(terms) {
+  const t = checkTerms(terms), w = [];
+  if (t.cancelAfter - t.finishAfter < DAY) w.push("there is less than a day between the lease end and the automatic refund: little time to agree a settlement");
+  if (!t.arbiter) w.push("there is no arbiter: if tenant and landlord don't agree, the deposit goes back to the tenant after the grace period");
+  return w;
 }
 
 /** Where the deposit stands, by ledger time. */
@@ -368,7 +388,7 @@ export async function proposeSettlement(client, { ref, terms, toTenantDrops, toL
   if (!Number.isSafeInteger(windowLedgers) || windowLedgers < 100 || windowLedgers > MAX_LEDGER_WINDOW) fail("BAD_INPUT", `windowLedgers must be 100 to ${MAX_LEDGER_WINDOW}`);
   if (!KINDS.includes(kind)) fail("BAD_INPUT", `kind must be one of ${KINDS.join(", ")}`);
   checkAddress(ref?.owner, "deposit owner"); checkHex(ref?.hash, 32, "deposit hash");
-  if (kind === "deposit") await verifyDeposit(client, ref, t);
+  if (kind === "deposit") await depositOnLedgerOrFail(client, ref, t);
   else await heldProblemsOrFail(client, { owner: ref.owner, sequence: ref.sequence }, t, 0n, finishHash);
   const [info, now, { baseFee }] = [await accountInfo(client, t.settlementAccount), await ledgerNow(client), await reserves(client)];
   const core = { v: 1, kind, leaseId: t.leaseId, owner: ref.owner, sequence: ref.sequence, depositHash: ref.hash.toUpperCase(), amountDrops: t.amountDrops,
@@ -387,7 +407,7 @@ export async function proposeSettlement(client, { ref, terms, toTenantDrops, toL
 export async function checkProposal(client, proposal, terms, { finishHash = null } = {}) {
   const t = checkTerms(terms), c = normalizeCore(proposal, t);
   const ref = { owner: c.owner, sequence: c.sequence, hash: c.depositHash };
-  if (c.kind === "deposit") await verifyDeposit(client, ref, t);
+  if (c.kind === "deposit") await depositOnLedgerOrFail(client, ref, t);
   else await heldProblemsOrFail(client, ref, t, BigInt(c.toTenantDrops) + BigInt(c.toLandlordDrops) + BigInt(c.fee) * BigInt(c.txs.length), finishHash);
   const [info, now, { baseFee }] = [await accountInfo(client, t.settlementAccount), await ledgerNow(client), await reserves(client)];
   if (info.result.account_data.Sequence !== c.startSequence) fail("STALE_PROPOSAL", "the settlement account has moved on since this proposal was made: make a new one");
@@ -456,7 +476,7 @@ export async function settle(client, submitter, { proposal, signatures, releaseS
     if (!releaseSecretMatches(releaseSecret, t.condition)) fail("BAD_SECRET", "the release secret doesn't open this deposit");
     const [e, now] = [await readDeposit(client, { owner: c.owner, sequence: c.sequence }), await ledgerNow(client)];
     if (now.closeTime <= e.FinishAfter) fail("TOO_EARLY", "the lease hasn't ended yet (by ledger time)");
-    if (now.closeTime >= e.CancelAfter - 60) fail("TOO_LATE", "the grace period is over: the deposit can only be refunded to the tenant now");
+    if (now.closeTime >= e.CancelAfter - SETTLE_MARGIN) fail("TOO_LATE", "the grace period is over: the deposit can only be refunded to the tenant now");
     const { base, inc } = await reserves(client), s = await accountInfo(client, t.settlementAccount);
     if (BigInt(s.result.account_data.Balance) < base + inc + BigInt(c.fee) * BigInt(c.txs.length)) fail("LOW_BALANCE", "the settlement account can't cover its own fees");
     // A payee who blocks incoming payments (deposit authorization, destination tags) doesn't stop the settlement:

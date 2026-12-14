@@ -38,13 +38,14 @@ export async function setupLease(client, w, { leaseSeconds = 120, graceSeconds =
   const now = await ledgerNow(client);
   const terms = de.makeTerms({ leaseId: lz.leaseId, tenant: w.tenant.address, landlord: w.landlord.address, arbiter: arbiter ? w.arbiter.address : null,
     settlementAccount: s.address, amountDrops, condition: lz.condition, leaseEnd: now.closeTime + RIPPLE_EPOCH + leaseSeconds, graceDays: graceSeconds / 86400 });
+  let confirmation = null;
   if (arbiter) {                                  // the arbiter checks their copy of the secret before accepting the role
-    await de.confirmReleaseSecret(client, w.arbiter, { terms, releaseSecret: lz.releaseSecret });
-    log("arbiter.confirmed_secret", { lease: terms.leaseId });
+    confirmation = (await de.confirmReleaseSecret(client, w.arbiter, { terms, releaseSecret: lz.releaseSecret })).hash;
+    log("arbiter.confirmed_secret", { lease: terms.leaseId, hash: confirmation });
   }
   const ref = await de.createDeposit(client, w.tenant, terms, { processed: new ProcessedIds(), log });
-  await de.verifyDeposit(client, ref, terms);     // what the landlord runs before handing over the keys
-  log("deposit.verified_by_landlord", { lease: terms.leaseId });
+  const { warnings } = await de.verifyDeposit(client, ref, terms, { arbiterConfirmationHash: confirmation });   // the landlord's check before handing over the keys
+  log("deposit.verified_by_landlord", { lease: terms.leaseId, warnings });
   return { s, lz, terms, ref };
 }
 async function anchorBoth(client, w, terms, stage, log) {
@@ -81,7 +82,7 @@ export async function runDispute(client, w, log) {
 }
 /** Default: nobody settles; once the grace period is over, the landlord (anyone) refunds the tenant in full. */
 export async function runRefund(client, w, log) {
-  const L = await setupLease(client, w, { leaseSeconds: 100, graceSeconds: 60 }, log);
+  const L = await setupLease(client, w, { leaseSeconds: 100, graceSeconds: 150 }, log);
   await waitForLedgerTime(client, L.terms.cancelAfter);
   const r = await de.refund(client, w.landlord, L.ref, { log });
   return { ...L, result: r };
