@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-/* Checks, on the live network, that every amendment this add-on relies on is enabled. Run before relying on them:
+/* Shows what the live network reports for each amendment this add-on relies on:
      node scripts/check-amendments.js [wss://endpoint]
    Only core features are used: Escrow (with crypto-conditions), MultiSign, and fix1571 (lets anyone, such as the
-   arbiter, finish a conditional escrow). The testnet integration test also proves each of them by using it. */
+   arbiter, finish a conditional escrow).
+   On testnet today, the server's amendment list does NOT flag these old amendments as enabled (they aren't in the
+   ledger's Amendments object and "feature" reports enabled: false), yet the ledger enforces every one of them. So the
+   real check is behaviour: the testnet integration test (npm run test:testnet) uses each one and proves the ledger
+   applies it. This script fails only when a server doesn't support one at all. */
 import * as xrpl from "xrpl";
 import { sha512 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
@@ -11,7 +15,7 @@ export const NEEDED = ["Escrow", "MultiSign", "fix1571"];
 const AMENDMENTS_INDEX = "7DB0788C020F02780A673DC74757F23823FA3014C1866E72CC4CD8B226CD6EF4";
 const idOf = name => bytesToHex(sha512(utf8ToBytes(name)).slice(0, 32)).toUpperCase();
 
-/** { name: "enabled" | "not enabled" | "unknown" } for each needed amendment. */
+/** { name: "enabled" | "not flagged" | "not supported" | "unknown" } for each needed amendment. */
 export async function checkAmendments(client, names = NEEDED) {
   const out = {};
   let listed = null;
@@ -24,9 +28,10 @@ export async function checkAmendments(client, names = NEEDED) {
       const r = await client.request({ command: "feature", feature: n });
       if (process.env.VERBOSE) console.log(n, JSON.stringify(r.result));
       const f = Object.values(r.result).find(v => v && typeof v === "object" && v.name === n) || r.result[idOf(n)];
-      if (f && typeof f.enabled === "boolean") state = f.enabled ? "enabled" : "not enabled";
+      if (f && f.supported === false) state = "not supported";
+      else if (f && typeof f.enabled === "boolean") state = f.enabled ? "enabled" : "not flagged";
     } catch (_) {}
-    if (state === "unknown" && listed) state = listed.has(idOf(n)) ? "enabled" : "not listed";
+    if (state !== "enabled" && state !== "not supported" && listed?.has(idOf(n))) state = "enabled";
     out[n] = state;
   }
   return out;
@@ -37,6 +42,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   await client.connect();
   const res = await checkAmendments(client);
   await client.disconnect();
-  for (const [n, s] of Object.entries(res)) console.log(`${s === "enabled" ? "✓" : "?"} ${n}: ${s}`);
-  if (Object.values(res).includes("not enabled")) { console.log("An amendment this add-on needs is not enabled on this network."); process.exit(1); }
+  for (const [n, s] of Object.entries(res)) console.log(`${s === "enabled" ? "✓" : s === "not supported" ? "✗" : "?"} ${n}: ${s}`);
+  if (Object.values(res).includes("not supported")) { console.log("This server doesn't support an amendment this add-on needs."); process.exit(1); }
+  if (Object.values(res).some(s => s !== "enabled")) console.log("Not flagged as enabled: run npm run test:testnet, which proves on the ledger that each one is enforced.");
 }

@@ -32,7 +32,7 @@ export async function waitForLedgerTime(client, rippleTime, maxSeconds = 600) {
 const fakePhotos = (label, n) => Array.from({ length: n }, (_, i) => pp.hashPhoto(new TextEncoder().encode(`${label} demo photo ${i}`)));
 
 /** Set up a lease: settlement account, terms, deposit, and the landlord's check of the deposit. */
-export async function setupLease(client, w, { leaseSeconds = 45, graceSeconds = 180, amountDrops = "20000000", arbiter = true } = {}, log = () => {}) {
+export async function setupLease(client, w, { leaseSeconds = 120, graceSeconds = 180, amountDrops = "20000000", arbiter = true } = {}, log = () => {}) {
   const s = await de.createSettlementAccount(client, w.tenant, { tenant: w.tenant.address, landlord: w.landlord.address, arbiter: arbiter ? w.arbiter.address : null }, { log });
   const lz = de.newLease();                       // the release secret goes to the tenant and the arbiter only
   const now = await ledgerNow(client);
@@ -81,7 +81,7 @@ export async function runDispute(client, w, log) {
 }
 /** Default: nobody settles; once the grace period is over, the landlord (anyone) refunds the tenant in full. */
 export async function runRefund(client, w, log) {
-  const L = await setupLease(client, w, { leaseSeconds: 30, graceSeconds: 60 }, log);
+  const L = await setupLease(client, w, { leaseSeconds: 100, graceSeconds: 60 }, log);
   await waitForLedgerTime(client, L.terms.cancelAfter);
   const r = await de.refund(client, w.landlord, L.ref, { log });
   return { ...L, result: r };

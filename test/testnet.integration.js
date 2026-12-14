@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /* Testnet integration: the real ledger, faucet wallets, no secrets. Runs in GitHub Actions (job "testnet").
      node test/testnet.integration.js
-   1. Checks the amendments this add-on relies on are enabled.
+   1. Shows what the network reports for the amendments relied on, then proves by behaviour that each is enforced
+      (the server's list doesn't flag these old amendments as enabled on testnet today).
    2. Happy paths: agreed split, arbiter dispute, default refund.
    3. Failure paths, each sent straight to the ledger (bypassing the library's own checks) to prove the LEDGER refuses it:
       the landlord paying out alone, one signature where two are needed, a wrong release secret, settling before the
@@ -22,13 +23,13 @@ const refusedByLedger = (codes, fn) => fn().then(() => false, e => codes.some(c 
 
 const am = await checkAmendments(client);
 console.log("amendments:", JSON.stringify(am));
-await control(`Amendments relied on (${NEEDED.join(", ")}) are not reported disabled`, () => !Object.values(am).includes("not enabled"));
+await control(`The server supports every amendment relied on (${NEEDED.join(", ")})`, () => !Object.values(am).includes("not supported"));
 
 const w = await wallets(client);
 const w2 = await wallets(client);   // a second set, so flows don't share sequence numbers
 
 /* ---- failure paths, straight to the ledger ---- */
-const F = await setupLease(client, w, { leaseSeconds: 90, graceSeconds: 400 }, log);
+const F = await setupLease(client, w, { leaseSeconds: 120, graceSeconds: 400 }, log);
 const S = F.terms.settlementAccount;
 // time-sensitive probes first (they must run before the lease ends)
 await attack("ledger", "Settling with the right release secret before the lease ends", () =>
