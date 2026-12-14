@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: Apache-2.0
+// XRPL Rental Deposit Escrow: shared safety helpers (input checks, validated-only submits, ledger time, redacted logs).
+// Needs: npm install xrpl@5.4.0 @noble/hashes@2.5.0. Node 22+.
+/* Everything that talks to the ledger goes through here, so the same rules hold everywhere:
+   - inputs are checked before anything is signed (addresses with checksums, amounts as integer drops, hex lengths);
+   - every transaction carries LastLedgerSequence and a fee cap, and counts only once it's in a VALIDATED ledger;
+   - "now" is the close time of the latest validated ledger, never the computer's clock;
+   - anything that could be a secret is kept out of logs. */
+import * as xrpl from "xrpl";
+import { timingSafeEqual } from "node:crypto";
+
+export const RIPPLE_EPOCH = 946684800;
+/** Most a single transaction may pay in fees (0.2 XRP). Normal fees are around 0.00001 XRP. */
+export const MAX_FEE_DROPS = 200000n;
+/** Largest deposit accepted, in drops (100 million XRP). Anything bigger is almost certainly a typo. */
+export const MAX_DEPOSIT_DROPS = 100_000_000_000_000n;
+/** How far ahead LastLedgerSequence may be set (about 1 day of ledgers). */
+export const MAX_LEDGER_WINDOW = 25000;
+/** Most pages read from any paged ledger request, so a huge history can't stall the caller. */
+export const MAX_PAGES = 50;
+
+export class RdeError extends Error {
+  constructor(code, message, extra = {}) { super(message); this.code = code; Object.assign(this, extra); }
+}
+export const fail = (code, message, extra) => { throw new RdeError(code, message, extra); };
+
+/* ---------- input checks ---------- */
+/** A classic r-address with a valid checksum. X-addresses are refused (they hide a destination tag). */
+export function checkAddress(a, what = "address") {
+  if (typeof a !== "string" || a.length < 25 || a.length > 35 || !xrpl.isValidClassicAddress(a)) fail("BAD_INPUT", `${what} is not a valid XRPL classic address`);
+  return a;
+}
+/** Whole drops as a decimal string (or a safe integer). Floats, signs, exponents and leading zeros are refused. */
+export function checkDrops(v, what = "amount", { min = 1n, max = MAX_DEPOSIT_DROPS } = {}) {
+  let s;
+  if (typeof v === "string") s = v;
+  else if (typeof v === "number" && Number.isSafeInteger(v)) s = String(v);
+  else if (typeof v === "bigint") s = v.toString();
+  else fail("BAD_INPUT", `${what} must be whole drops as a string`);
+  if (!/^(0|[1-9][0-9]{0,17})$/.test(s)) fail("BAD_INPUT", `${what} must be whole drops (digits only, no decimals)`);
+  const n = BigInt(s);
+  if (n < min || n > max) fail("BAD_INPUT", `${what} must be between ${min} and ${max} drops`);
+  return s;
+}
+export function checkHex(h, bytes, what = "value") {
+  if (typeof h !== "string" || h.length !== bytes * 2 || !/^[0-9A-Fa-f]+$/.test(h)) fail("BAD_INPUT", `${what} must be ${bytes} bytes of hex`);
+  return h.toUpperCase();
+}
+export function checkInt(v, what, min, max) {
+  if (!Number.isSafeInteger(v) || v < min || v > max) fail("BAD_INPUT", `${what} must be a whole number from ${min} to ${max}`);
+  return v;
+}
+/** Seconds since 1970 or an ISO date, turned into ripple time (seconds since 2000). */
+export function toRippleTime(t, what = "time") {
+  let unix;
+  if (typeof t === "number" && Number.isSafeInteger(t)) unix = t;
+  else if (typeof t === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.test(t)) unix = Math.floor(Date.parse(t) / 1000);
+  else fail("BAD_INPUT", `${what} must be unix seconds or an ISO date with a time zone`);
+  if (!Number.isSafeInteger(unix) || unix <= RIPPLE_EPOCH || unix > RIPPLE_EPOCH + 4_000_000_000) fail("BAD_INPUT", `${what} is out of range`);
+  return unix - RIPPLE_EPOCH;
+}
+/** Equal-length byte or hex comparison that takes the same time wherever the first difference is. */
+export function sameSecret(a, b) {
+  const A = Buffer.from(String(a).toUpperCase()), B = Buffer.from(String(b).toUpperCase());
+  return A.length === B.length && timingSafeEqual(A, B);
+}
+
+/* ---------- network and time ---------- */
+/** Testnet (network id 1) and Devnet (2) only. Mainnet is refused on purpose until this has had an outside audit. */
+export async function requireTestNetwork(client) {
+  const r = await client.request({ command: "server_info" });
+  const id = r.result.info.network_id;
+  if (id !== 1 && id !== 2) fail("WRONG_NETWORK", "this add-on only runs on XRPL Testnet or Devnet for now");
+  return id;
+}
+/** The latest validated ledger: its index and close time (ripple seconds). This is the only clock used. */
+export async function ledgerNow(client) {
+  const r = await client.request({ command: "ledger", ledger_index: "validated" });
+  const l = r.result.ledger;
+  if (r.result.validated !== true || !l) fail("NOT_VALIDATED", "server did not return a validated ledger");
+  const closeTime = Number(l.close_time), index = Number(l.ledger_index ?? r.result.ledger_index);
+  if (!Number.isSafeInteger(closeTime) || !Number.isSafeInteger(index)) fail("BAD_SERVER", "server returned a malformed ledger");
+  return { closeTime, index };
+}
+export async function reserves(client) {
+  const r = await client.request({ command: "server_info" });
+  const v = r.result.info.validated_ledger;
+  if (!v) fail("BAD_SERVER", "server has no validated ledger yet");
+  return { base: BigInt(xrpl.xrpToDrops(String(v.reserve_base_xrp))), inc: BigInt(xrpl.xrpToDrops(String(v.reserve_inc_xrp))), baseFee: BigInt(xrpl.xrpToDrops(String(v.base_fee_xrp))) };
+}
+
+/* ---------- submitting ---------- */
+const DEFINITE = /\b(tem|tef|tel)[A-Z_]{3,}|LastLedgerSequence/i;
+async function waitFor(client, blob, hash) {
+  let res;
+  try { res = await client.submitAndWait(blob); }
+  catch (e) {
+    // a dropped connection after sending: the outcome is unknown. Say so, and give the hash to look up before retrying.
+    if (!DEFINITE.test(String(e.message))) {
+      throw new RdeError("UNKNOWN_OUTCOME", `transaction ${hash} may or may not have gone through: look it up before retrying`, { unknownOutcome: true, hash });
+    }
+    throw new RdeError("REJECTED", `transaction ${hash} was not applied`, { hash, cause: e.message });
+  }
+  const meta = res.result.meta;
+  if (res.result.validated !== true || !meta || typeof meta !== "object") fail("NOT_VALIDATED", `transaction ${hash} has no validated result`, { hash });
+  if (meta.TransactionResult !== "tesSUCCESS") fail("TX_FAILED", `transaction ${hash} failed with ${meta.TransactionResult}`, { hash, result: meta.TransactionResult });
+  return res.result;
+}
+/** Fill in, check, sign and submit; resolves only with a validated tesSUCCESS. */
+export async function submit(client, wallet, tx) {
+  const prepared = await client.autofill(tx);
+  if (!Number.isSafeInteger(prepared.LastLedgerSequence)) fail("NO_EXPIRY", "transaction has no LastLedgerSequence");
+  if (!(BigInt(prepared.Fee) <= MAX_FEE_DROPS)) fail("FEE_TOO_HIGH", `fee ${prepared.Fee} drops is above the ${MAX_FEE_DROPS}-drop limit: the network is congested or the server is misbehaving`);
+  const signed = wallet.sign(prepared);
+  const result = await waitFor(client, signed.tx_blob, signed.hash);
+  return { ...result, hash: signed.hash, sequence: prepared.Sequence };
+}
+/** Submit an already fully signed transaction blob; resolves only with a validated tesSUCCESS. */
+export async function submitBlob(client, blob) {
+  const hash = xrpl.hashes.hashSignedTx(blob);
+  const result = await waitFor(client, blob, hash);
+  return { ...result, hash };
+}
+/** The XRP (in drops) one account gained or lost in a validated transaction's metadata. */
+export function xrpChange(meta, account) {
+  for (const c of xrpl.getBalanceChanges(meta)) if (c.account === account)
+    for (const b of c.balances) if (b.currency === "XRP" && !b.issuer) return BigInt(xrpl.xrpToDrops(b.value.replace(/^-/, ""))) * (b.value.startsWith("-") ? -1n : 1n);
+  return 0n;
+}
+
+/* ---------- memos ---------- */
+export const MEMO_TYPE = "xrpl-rde";
+export function memo(obj) {
+  const data = JSON.stringify(obj);
+  if (data.length > 512) fail("BAD_INPUT", "memo too large");
+  return [{ Memo: { MemoType: xrpl.convertStringToHex(MEMO_TYPE), MemoData: xrpl.convertStringToHex(data) } }];
+}
+/** Read our memo from a transaction. Anything malformed, oversized or of another type reads as null. Memos are evidence, never authorization. */
+export function readMemo(tx) {
+  try {
+    const m = tx.Memos?.[0]?.Memo;
+    if (!m || typeof m.MemoData !== "string" || m.MemoData.length > 1024) return null;
+    if (xrpl.convertHexToString(m.MemoType || "") !== MEMO_TYPE) return null;
+    const o = JSON.parse(xrpl.convertHexToString(m.MemoData));
+    return o && typeof o === "object" && !Array.isArray(o) ? o : null;
+  } catch (_) { return null; }
+}
+
+/* ---------- idempotency ---------- */
+/** Remembers which action IDs were already processed. Pass your own store with the same has/add shape to persist it. */
+export class ProcessedIds {
+  constructor() { this.ids = new Set(); }
+  has(id) { return this.ids.has(id); }
+  add(id) { this.ids.add(id); }
+}
+/** Claim an action ID exactly once; a second claim is refused. */
+export async function claimOnce(store, id) {
+  if (!store) return;
+  if (await store.has(id)) fail("DUPLICATE", `action ${id.slice(0, 40)} was already processed`);
+  await store.add(id);
+}
+
+/* ---------- logs ---------- */
+const SECRET_KEY = /seed|secret|fulfil|private|preimage|mnemonic|password|token|salt/i;
+const SECRET_VALUE = [/^s[1-9A-HJ-NP-Za-km-z]{24,34}$/, /^A022[0-9A-F]{4}/i, /^(ED|00)?[0-9A-F]{64}$/i];
+/** Replace anything that looks like a secret with "[redacted]" (by key name or by shape). Public keys and hashes are redacted too when unsure. */
+export function redact(v, key = "") {
+  if (SECRET_KEY.test(key)) return "[redacted]";
+  if (typeof v === "string") {
+    if (SECRET_VALUE[0].test(v) || SECRET_VALUE[1].test(v)) return "[redacted]";          // seeds and fulfillments, whatever the key
+    return SECRET_VALUE[2].test(v) && !/hash|condition|commitment|lease|id$/i.test(key) ? "[redacted]" : v;
+  }
+  if (Array.isArray(v)) return v.map(x => redact(x, key));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redact(x, k)]));
+  return v;
+}
+/** One JSON line per event, with secrets redacted. */
+export function createLogger(sink = line => process.stdout.write(line + "\n")) {
+  return (event, fields = {}) => sink(JSON.stringify({ event, ...redact(fields) }, (_, x) => typeof x === "bigint" ? x.toString() : x));
+}
