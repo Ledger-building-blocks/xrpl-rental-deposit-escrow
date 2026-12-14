@@ -38,6 +38,10 @@ export async function setupLease(client, w, { leaseSeconds = 45, graceSeconds = 
   const now = await ledgerNow(client);
   const terms = de.makeTerms({ leaseId: lz.leaseId, tenant: w.tenant.address, landlord: w.landlord.address, arbiter: arbiter ? w.arbiter.address : null,
     settlementAccount: s.address, amountDrops, condition: lz.condition, leaseEnd: now.closeTime + RIPPLE_EPOCH + leaseSeconds, graceDays: graceSeconds / 86400 });
+  if (arbiter) {                                  // the arbiter checks their copy of the secret before accepting the role
+    await de.confirmReleaseSecret(client, w.arbiter, { terms, releaseSecret: lz.releaseSecret });
+    log("arbiter.confirmed_secret", { lease: terms.leaseId });
+  }
   const ref = await de.createDeposit(client, w.tenant, terms, { processed: new ProcessedIds(), log });
   await de.verifyDeposit(client, ref, terms);     // what the landlord runs before handing over the keys
   log("deposit.verified_by_landlord", { lease: terms.leaseId });
