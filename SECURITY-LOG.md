@@ -1,0 +1,22 @@
+# Security log
+
+One entry per attack round, in general terms. Each round was run against the code as it stood after the previous round's fixes, and every attack in it is a test that runs on every push (`npm test`). "Blocked" means the attack was refused for the expected reason. What was fixed in each round is in [`CHANGELOG.md`](CHANGELOG.md).
+
+| Round | Areas | Attacks | Got through before the fix | Serious |
+|---|---|---|---|---|
+| Setup | Repository and dependency setup (same checks as the other add-ons) | 7 | 0 | — |
+| 1 | Replay and double settlement, tampered proposals, forged and duplicated signatures, back doors in the settlement account, deposits that don't match the terms, griefing, wrong network | 35 | 6 | Yes |
+| 2 | Releasing held money, finishing payouts, the arbiter's confirmation, photo proofs and privacy, malformed and oversized input, a lying or flaky server, timing at the window edges | 39 | 4 | Yes |
+| 3 | Signing keys changing under a settlement, races on the newer paths, flooded account histories, proposals moved between leases, secrets in logs | 14 | 4 | Yes |
+| 4 | The order of events before move-in, more settlement-account back doors, terms with no time to settle, a leaked release secret, misbehaving stores and logs | 13 | 2 | Yes |
+| 5 | Retries after failures, what goes on-ledger, letter case and encoding, photo input, the repository itself (secrets, endpoints, CI permissions, pinned dependencies) | 12 | 2 | No (both minor) |
+
+After round 5 every attack is blocked and every honest-use check works. The rounds stopped there because round 5 found nothing serious.
+
+## Testnet
+
+The Testnet checks send the main failure paths straight to the ledger, without the library's own checks in the way, to show that the ledger itself refuses them: releasing the deposit before the lease ends, cancelling before the grace period is over, paying out of the settlement account with one party's key, one signature where two are needed, and a made-up release secret. They also run the agreed split, the arbiter's dispute settlement and the default refund end to end.
+
+## Known limits
+
+These are design choices, stated in the README, not open problems: the arbiter plus one side can settle without the other; a leaked release secret can move the deposit into the settlement account early (it still needs two signatures to leave); reads trust one server; and the example one-time ID store is in memory.

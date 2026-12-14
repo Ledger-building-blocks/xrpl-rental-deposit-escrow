@@ -1,0 +1,48 @@
+# Changelog
+
+Every fix here was found by a round of deliberate attacks against the code, run after the previous round's fixes. Problems are described only after they're fixed, in general terms, and each fix comes with a test that proves it (`test/attacksN.test.js`). The rounds themselves are summarised in [`SECURITY-LOG.md`](SECURITY-LOG.md).
+
+## 0.1.0 — first release (December 2026)
+
+The core building block: a locked-down 2-of-3 settlement account, a deposit escrow gated by a release secret with an automatic refund deadline, the landlord's check before move-in, the arbiter's on-ledger confirmation of the secret, signed split proposals that every signer rebuilds before signing, settling, releasing held money, salted photo-set commitments with single-photo proofs and ledger-timestamped anchors, validated-only submitting and redacting logs. Five attack rounds; the fifth found nothing serious.
+
+### Round 5: retries, what goes public, the repository itself
+
+12 attacks; 2 minor problems before the fix (`test/attacks5.test.js`).
+
+- **A settlement refused before anything was sent** (for example a fee spike) kept its one-time claim, so a retry was wrongly refused as a duplicate. The claim is now kept only when the outcome is unknown.
+- **Refunding a deposit that had already been settled** returned an answer that could be read as a refund. It now says only that the deposit is no longer in escrow.
+
+### Round 4: the order of events before move-in
+
+13 attacks; 2 problems before the fix (`test/attacks4.test.js`).
+
+- **An arbiter who confirmed the release secret after the deposit was locked** made every later settlement fail. The arbiter's confirmation is now the landlord's check before move-in (and can be checked by its transaction hash); settling checks the release secret itself instead.
+- **The shortest allowed grace period left no time to settle.** The minimum now leaves a window, and grace periods under a day come back as warnings for the landlord's review.
+
+### Round 3: keys changing, races, flooded account histories, logs
+
+14 attacks; 4 problems before the fix (`test/attacks3.test.js`).
+
+- **Flooding an account's history with tiny payments** could hide the arbiter's confirmation, the finish of the deposit or a photo anchor from searches. Each can now be checked by its transaction hash, searches are bounded and fail closed, and `settle()` passes the finish's hash on (also to the caller when the outcome is unknown).
+- **A secret inside a longer log message or an error object** wasn't always redacted. Seeds and release secrets are now removed from free text too, and errors are logged by name, code and redacted message only.
+
+### Round 2: the paths round 1 added, photos, input, lying servers, timing
+
+39 attacks; 4 problems before the fix (`test/attacks2.test.js`).
+
+- **Signed payouts could still be used after a refund** if the settlement account later received other money. Payouts now need a validated finish of this exact deposit into the settlement account.
+- **A share held back because a payee refused payments, or payouts cut short after the finish, had no release path in the library.** New "held" proposals let two signers pay out what is still in the settlement account, and `submitPayouts` skips payouts already applied.
+- **Amounts were accepted as JavaScript numbers.** Amounts are now whole drops as strings (or BigInt) only.
+- **An answer from a not-yet-validated ledger** was reported as a failure instead of an unknown outcome. It's now an unknown outcome, with the hash to look up.
+
+### Round 1: the money paths
+
+35 attacks; 6 problems before the fix (`test/attacks1.test.js`).
+
+- **Two settlements started at the same moment** could both pass the checks. The lease is now claimed atomically before any check.
+- **Signed payouts could be sent without releasing the escrow**, paying them from the settlement account's fee buffer. Payouts now refuse unless the deposit is in the settlement account.
+- **The tenant could give the arbiter a wrong release secret**, quietly removing the dispute path. The arbiter now checks the secret and confirms it on-ledger before the landlord accepts the deposit.
+- **Anyone could open an escrow to the settlement account** and make its safety check fail, blocking settlement. Only objects the settlement account owns now count.
+- **A payee who switched on deposit authorization** could block a settlement they disagreed with. Their share now waits in the settlement account and the other share is paid.
+- **Signing and anchoring didn't check the network.** Every step that signs now refuses anything but Testnet or Devnet.

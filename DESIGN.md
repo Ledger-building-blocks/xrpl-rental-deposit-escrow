@@ -26,7 +26,7 @@ A rental security deposit is the tenant's money, held by the landlord. In practi
 | **Settlement account with a signer list** (`SignerListSet`, quorum 2) and **master key disabled** (`AccountSet asfDisableMaster`) | Paying out a split | XRPL escrows pay all-or-nothing to one destination. A split needs a second step; a 2-of-N multi-signed account makes "two must agree" a ledger rule, not a promise. |
 | **Memos** on a no-op `AccountSet` | Photo-set anchors | Cheapest way to put a 32-byte commitment on-ledger with a ledger close time. Memos are evidence only, never authorization. |
 
-Only these core features are used. `scripts/check-amendments.js` checks `Escrow`, `MultiSign` and `fix1571` (which lets any account, such as the arbiter, finish a conditional escrow) on the live network, and the testnet integration test proves each by using it. Token deposits (Token Escrow, XLS-85), atomic batches (XLS-56) and Smart Escrows are left for later (see README, Future tech).
+Only these core features are used: `Escrow`, `MultiSign` and `fix1571` (which lets any account, such as the arbiter, finish a conditional escrow). On Testnet in December 2026 the server's amendment list doesn't flag these old amendments as enabled, yet the ledger enforces them; so `scripts/check-amendments.js` shows what the server reports, and the testnet integration test proves each one by using it (a wrong secret gets `tecCRYPTOCONDITION_ERROR`, one signature of two gets `tefBAD_QUORUM`, the arbiter finishes a dispute). Token deposits (Token Escrow, XLS-85), atomic batches (XLS-56) and Smart Escrows are left for later (see README, Future tech).
 
 The crypto-condition is the PREIMAGE-SHA-256 type, whose DER layout is fixed by the crypto-conditions spec. The usual library, `five-bells-condition`, hasn't been released since 2017 and pulls in a native module with an install script, and `xrpl.js` has no condition helpers, so this add-on writes the fixed layout around SHA-256 from `@noble/hashes`, and tests it against the spec's own test vector and the live ledger. No cryptographic primitive is implemented here.
 
@@ -34,10 +34,12 @@ The crypto-condition is the PREIMAGE-SHA-256 type, whose DER layout is fixed by 
 
 ```
 setup     tenant funds a fresh SETTLEMENT ACCOUNT S → S sets signer list {tenant, landlord, arbiter}, quorum 2 → S disables its master key
-          both sides check S on the ledger (verifySettlementAccount): master off, no regular key, exactly that list, owns nothing else
+          both sides check S on the ledger (settlementAccountProblems): master off, no regular key, exactly that list, owns nothing else
           newLease(): random lease ID + release secret (32 random bytes); the secret goes to tenant + arbiter only
+          arbiter: confirmReleaseSecret() checks the secret opens the condition, then notes {lease ID, condition fingerprint}
+          on-ledger from the arbiter's own account (never the secret)
 deposit   tenant: EscrowCreate tenant → S, Amount, Condition, FinishAfter = lease end, CancelAfter = lease end + grace, memo {lease ID}
-          landlord: verifyDeposit() against the agreed terms before handing over keys
+          landlord: verifyDeposit() against the agreed terms (and the arbiter's confirmation, by its hash) before handing over keys
 photos    each party: AccountSet with memo {lease ID, "move-in", commitment}; the same again at move-out
           photoAgreement(): did both anchor the same set, and when (ledger close time)?
 default   nobody does anything → after CancelAfter anyone sends EscrowCancel → full deposit back to the tenant
@@ -45,6 +47,9 @@ deduction someone proposes {to tenant, to landlord} (sums to exactly the deposit
           transactions from the proposal's terms and checks them on the ledger → 2 signers sign → the secret holder runs
           settle(): checks all signatures and keys, THEN reveals the secret (EscrowFinish into S), then submits the
           already fully signed payouts from S
+held      a payee who refuses incoming payments doesn't block the other share: theirs waits in S. Later, 2 signers sign a
+          "held" proposal (payHeld) that pays what is still in S. A payout run cut short is finished with submitPayouts(),
+          which skips payouts already applied and needs proof (the finish's hash) that the deposit really went into S
 ```
 
 Signing comes before revealing on purpose: once the escrow is finished into S, the payouts are already fully signed, so nobody can stop half-way to their own advantage.
@@ -78,9 +83,13 @@ Amounts are visible on any public ledger; that's stated plainly in the README.
 | Anyone | Fake photo anchors with spoofed memos | Only anchors in validated `AccountSet` transactions sent by the tenant's or landlord's own account count | `readAnchors` |
 | Anyone | Link photo sets across leases, or guess a set | Commitments are salted (32 random bytes) and domain-separated; leaves and inner nodes are hashed differently | `commitPhotoSet` |
 | A lying or flaky server | Report success that didn't happen, or a fake time | Only validated results count, `LastLedgerSequence` on every transaction, fee cap, unknown outcomes reported with the hash; time is ledger close time | `xrpl-safe.js` |
-| A payee account | Make payouts fail (destination-tag or deposit-auth flags) so money sits in the settlement account | Checked at lock time and again right before settling | `payeeProblems` |
+| A payee account | Make payouts fail (destination-tag or deposit-auth flags) to block a settlement | Checked at lock time; at settle time a refused share stays in the settlement account and the other share is still paid; 2 signers release the rest later | `submitPayouts`, `payHeld` |
+| Tenant | Give the arbiter a wrong release secret, quietly removing the dispute path | The arbiter checks the secret and confirms on-ledger before the landlord accepts the deposit | `confirmReleaseSecret`, `verifyDeposit` |
+| Anyone | Flood a party's account history with tiny payments so a confirmation, anchor or finish can't be found | Each can be checked by its transaction hash; searches are bounded and fail closed; nothing a settlement needs depends on searching | `arbiterConfirmed`, `verifyAnchor`, `submitPayouts` |
+| Anyone | Use signed payouts after the deposit was refunded (paying from other money in the settlement account) | Payouts need a validated finish of this exact deposit into the settlement account | `submitPayouts` |
+| Anyone | Race two settlements or releases | The lease (or release) is claimed atomically before any check; ledger sequences stop a second payout anyway | `claimOnce`, `settle`, `payHeld` |
 | Arbiter + landlord colluding | Settle everything to the landlord | Not prevented: the arbiter is a tie-breaker both sides choose, and the trail is public. Stated in the README | Trust assumption |
-| Release secret leaks | Push the deposit into the settlement account early | Still can't leave without 2 signatures, and not before the lease end; leaking only loses the automatic refund | Design |
+| Release secret leaks (or a sent finish fails on the ledger, which makes the secret public) | Push the deposit into the settlement account early | Still can't leave without 2 signatures, and not before the lease end; leaking only loses the automatic refund. `settle()` checks everything before sending the finish, so a failed finish is unlikely | Design |
 | Supply chain | A hijacked dependency or workflow | Exact versions, lockfile with integrity hashes, no install scripts, read-only CI, `npm audit` | `test/setup.test.js`, CI |
 
 ## Not in scope (yet)
