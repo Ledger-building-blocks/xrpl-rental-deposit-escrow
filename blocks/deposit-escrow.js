@@ -280,7 +280,16 @@ export async function depositStatus(client, ref) {
 }
 
 /* ---------- settlement: propose, check, sign, combine, settle ---------- */
-const coreKeys = ["v", "leaseId", "owner", "sequence", "depositHash", "amountDrops", "settlementAccount", "toTenantDrops", "toLandlordDrops", "reasonHash", "startSequence", "lastLedgerSequence", "fee", "nonce"];
+const KINDS = ["deposit", "held"];
+/** A "held" release only makes sense once the deposit has left escrow, and only for money really in the settlement account. */
+async function heldProblemsOrFail(client, ref, t, needDrops) {
+  await requireSettlementAccount(client, t.settlementAccount, t);
+  if (await readDeposit(client, ref)) fail("NOT_FINISHED", "the deposit is still in escrow: propose a normal settlement");
+  const { base, inc } = await reserves(client), s = await accountInfo(client, t.settlementAccount);
+  if (BigInt(s.result.account_data.Balance) < base + inc + needDrops) fail("NOT_FUNDED", "the settlement account doesn't hold that much");
+}
+
+const coreKeys = ["v", "kind", "leaseId", "owner", "sequence", "depositHash", "amountDrops", "settlementAccount", "toTenantDrops", "toLandlordDrops", "reasonHash", "startSequence", "lastLedgerSequence", "fee", "nonce"];
 function proposalIdOf(core) { return bytesToHex(sha256(utf8ToBytes(JSON.stringify(coreKeys.map(k => core[k]))))).toUpperCase(); }
 /** Rebuild the payout transactions from the proposal's core fields alone. Every signer does this, so nobody signs a transaction they didn't check. */
 function buildPayouts(core, t) {
@@ -296,6 +305,7 @@ function normalizeCore(p, t) {
   if (JSON.stringify(p).length > MAX_PROPOSAL_BYTES) fail("BAD_PROPOSAL", "proposal is too large");
   const c = {
     v: p.v === 1 ? 1 : fail("BAD_PROPOSAL", "unknown proposal version"),
+    kind: KINDS.includes(p.kind) ? p.kind : fail("BAD_PROPOSAL", `kind must be one of ${KINDS.join(", ")}`),
     leaseId: checkHex(p.leaseId, 32, "lease ID"), owner: checkAddress(p.owner, "deposit owner"),
     sequence: Number.isSafeInteger(p.sequence) && p.sequence > 0 ? p.sequence : fail("BAD_PROPOSAL", "bad deposit sequence"),
     depositHash: checkHex(p.depositHash, 32, "deposit hash"),
@@ -311,7 +321,9 @@ function normalizeCore(p, t) {
   if (c.owner !== t.tenant) fail("BAD_PROPOSAL", "the proposal names another deposit owner");
   if (c.settlementAccount !== t.settlementAccount) fail("BAD_PROPOSAL", "the proposal pays from another account");
   if (c.amountDrops !== t.amountDrops) fail("BAD_PROPOSAL", "the proposal's deposit amount isn't the agreed one");
-  if (BigInt(c.toTenantDrops) + BigInt(c.toLandlordDrops) !== BigInt(c.amountDrops)) fail("BAD_PROPOSAL", "the split doesn't add up to exactly the deposit");
+  const total = BigInt(c.toTenantDrops) + BigInt(c.toLandlordDrops);
+  if (c.kind === "deposit" && total !== BigInt(c.amountDrops)) fail("BAD_PROPOSAL", "the split doesn't add up to exactly the deposit");
+  if (c.kind === "held" && (total < 1n || total > BigInt(c.amountDrops))) fail("BAD_PROPOSAL", "a release of held money must be more than 0 and at most the deposit");
   c.proposalId = proposalIdOf(c);
   if (p.proposalId !== undefined && p.proposalId !== c.proposalId) fail("BAD_PROPOSAL", "the proposal ID doesn't match its contents");
   const txs = buildPayouts(c, t);
@@ -320,13 +332,20 @@ function normalizeCore(p, t) {
   return { ...c, txs };
 }
 
-/** Propose a split. Amounts are whole drops and must add up to exactly the deposit. windowLedgers: how long signers have (default ~2 hours). */
-export async function proposeSettlement(client, { ref, terms, toTenantDrops, toLandlordDrops, reasonHash = null, windowLedgers = 1800 }) {
+/** Two kinds of proposal:
+    - "deposit" (the normal one): split the escrowed deposit; amounts add up to exactly the deposit. Paid with settle().
+    - "held": the deposit already left escrow into the settlement account but wasn't fully paid out (a payee refused
+      incoming payments, or the payouts expired after the finish). Pays what is still there; paid with payHeld().
+    Amounts are whole drops. windowLedgers: how long signers have (default ~2 hours). */
+export async function proposeSettlement(client, { ref, terms, toTenantDrops, toLandlordDrops, reasonHash = null, windowLedgers = 1800, kind = "deposit" }) {
   const t = checkTerms(terms);
   if (!Number.isSafeInteger(windowLedgers) || windowLedgers < 100 || windowLedgers > MAX_LEDGER_WINDOW) fail("BAD_INPUT", `windowLedgers must be 100 to ${MAX_LEDGER_WINDOW}`);
-  await verifyDeposit(client, ref, t);
+  if (!KINDS.includes(kind)) fail("BAD_INPUT", `kind must be one of ${KINDS.join(", ")}`);
+  checkAddress(ref?.owner, "deposit owner"); checkHex(ref?.hash, 32, "deposit hash");
+  if (kind === "deposit") await verifyDeposit(client, ref, t);
+  else await heldProblemsOrFail(client, { owner: ref.owner, sequence: ref.sequence }, t, 0n);
   const [info, now, { baseFee }] = [await accountInfo(client, t.settlementAccount), await ledgerNow(client), await reserves(client)];
-  const core = { v: 1, leaseId: t.leaseId, owner: ref.owner, sequence: ref.sequence, depositHash: ref.hash.toUpperCase(), amountDrops: t.amountDrops,
+  const core = { v: 1, kind, leaseId: t.leaseId, owner: ref.owner, sequence: ref.sequence, depositHash: ref.hash.toUpperCase(), amountDrops: t.amountDrops,
     settlementAccount: t.settlementAccount, toTenantDrops: checkDrops(toTenantDrops, "amount to tenant", { min: 0n }),
     toLandlordDrops: checkDrops(toLandlordDrops, "amount to landlord", { min: 0n }), reasonHash,
     startSequence: info.result.account_data.Sequence, lastLedgerSequence: now.index + windowLedgers,
@@ -339,11 +358,11 @@ export async function proposeSettlement(client, { ref, terms, toTenantDrops, toL
 
 /** Everything a signer (or the submitter) checks before signing: the proposal rebuilds exactly, matches the terms and
     the ledger, and can still be applied. Returns the normalized proposal. */
-export async function checkProposal(client, proposal, terms, { depositMustExist = true } = {}) {
+export async function checkProposal(client, proposal, terms) {
   const t = checkTerms(terms), c = normalizeCore(proposal, t);
   const ref = { owner: c.owner, sequence: c.sequence, hash: c.depositHash };
-  if (depositMustExist) await verifyDeposit(client, ref, t);
-  else await requireSettlementAccount(client, t.settlementAccount, t);
+  if (c.kind === "deposit") await verifyDeposit(client, ref, t);
+  else await heldProblemsOrFail(client, ref, t, BigInt(c.toTenantDrops) + BigInt(c.toLandlordDrops) + BigInt(c.fee) * BigInt(c.txs.length));
   const [info, now, { baseFee }] = [await accountInfo(client, t.settlementAccount), await ledgerNow(client), await reserves(client)];
   if (info.result.account_data.Sequence !== c.startSequence) fail("STALE_PROPOSAL", "the settlement account has moved on since this proposal was made: make a new one");
   if (c.lastLedgerSequence < now.index + 20) fail("STALE_PROPOSAL", "this proposal is about to expire: make a new one");
@@ -405,6 +424,7 @@ export async function settle(client, submitter, { proposal, signatures, releaseS
   let fin, sent = false;
   try {
     const c = await checkProposal(client, proposal, t);
+    if (c.kind !== "deposit") fail("BAD_PROPOSAL", "this proposal releases held money: use payHeld()");
     const combined = combineSignatures(c, signatures, t);
     for (const k of combined.keys) if (!await keyAllowed(client, k.account, k.key)) fail("BAD_SIGNATURES", `${k.account} signed with a key that can't sign for it`);
     if (!releaseSecretMatches(releaseSecret, t.condition)) fail("BAD_SECRET", "the release secret doesn't open this deposit");
@@ -437,13 +457,18 @@ const PAYEE_REFUSED = ["tecDST_TAG_NEEDED", "tecNO_PERMISSION", "tecNO_DST", "te
 export async function submitPayouts(client, { proposal, combined, terms }, { log } = {}) {
   const t = checkTerms(terms), c = normalizeCore(proposal, t);
   if (await readDeposit(client, { owner: c.owner, sequence: c.sequence })) fail("NOT_FINISHED", "the deposit is still in escrow: use settle()");
+  if (!combined || combined.proposalId !== c.proposalId || !Array.isArray(combined.blobs) || combined.blobs.length !== c.txs.length) fail("BAD_SIGNATURES", "these signatures are for a different proposal");
+  // Payouts already applied (their sequence is used up) are skipped, so a payout run cut short can be finished safely.
   const { base, inc } = await reserves(client), s = await accountInfo(client, t.settlementAccount);
-  const need = base + inc + BigInt(c.amountDrops) + BigInt(c.fee) * BigInt(c.txs.length);
-  if (BigInt(s.result.account_data.Balance) < need) fail("NOT_FUNDED", "the settlement account doesn't hold the deposit (it was refunded, or already paid out)");
+  const seq = s.result.account_data.Sequence, todo = c.txs.map((tx, i) => [tx, combined.blobs[i]]).filter(([tx]) => tx.Sequence >= seq);
+  if (!todo.length) fail("DUPLICATE", "these payouts were already submitted");
+  if (todo[0][0].Sequence !== seq) fail("STALE_PROPOSAL", "the settlement account has moved on since this proposal was made");
+  const need = base + inc + todo.reduce((n, [tx]) => n + BigInt(tx.Amount) + BigInt(tx.Fee), 0n);
+  if (BigInt(s.result.account_data.Balance) < need) fail("NOT_FUNDED", "the settlement account doesn't hold the money to pay these out (it was refunded, or already paid out)");
   const out = [];
-  for (const blob of combined.blobs) {
+  for (const [tx, blob] of todo) {
     const d = xrpl.decode(blob), { Signers, ...bare } = d;
-    if (!c.txs.some(tx => xrpl.encode(tx) === xrpl.encode(bare))) fail("BAD_SIGNATURES", "a payout isn't part of the proposal");
+    if (xrpl.encode(bare) !== xrpl.encode(tx)) fail("BAD_SIGNATURES", "a payout isn't part of the proposal");
     let r;
     try { r = await submitBlob(client, blob); }
     catch (e) {
@@ -458,6 +483,19 @@ export async function submitPayouts(client, { proposal, combined, terms }, { log
     out.push({ to: d.Destination, amountDrops: d.Amount, hash: r.hash });
   }
   return out;
+}
+
+/** Pay out a "held" proposal (money already in the settlement account), signed by 2 signers. Anyone can submit it. */
+export async function payHeld(client, submitter, { proposal, signatures, terms }, { processed, log } = {}) {
+  await requireTestNetwork(client);
+  const t = checkTerms(terms), c = await checkProposal(client, proposal, t);
+  if (c.kind !== "held") fail("BAD_PROPOSAL", "this proposal splits the escrowed deposit: use settle()");
+  const combined = combineSignatures(c, signatures, t);
+  for (const k of combined.keys) if (!await keyAllowed(client, k.account, k.key)) fail("BAD_SIGNATURES", `${k.account} signed with a key that can't sign for it`);
+  const id = "held:" + c.proposalId;
+  await claimOnce(processed, id);
+  try { return { payouts: await submitPayouts(client, { proposal: c, combined, terms: t }, { log }) }; }
+  catch (err) { if (err.code !== "UNKNOWN_OUTCOME") await processed?.delete?.(id); throw err; }
 }
 
 /** The default: after the grace period, anyone can return the full deposit to the tenant. Safe to call twice. */

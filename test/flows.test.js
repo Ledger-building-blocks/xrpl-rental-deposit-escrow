@@ -123,4 +123,35 @@ await control("Mainnet is refused: a server without a test network ID is turned 
   try { await de.createSettlementAccount(L, t, { tenant: t.address, landlord: l.address }); return false; } catch (e) { return e.code === "WRONG_NETWORK" && L.txs.size === 0; }
 });
 
+await control("A payee who blocks incoming payments: the other share is paid, theirs waits, and a 2-signer release pays it later", async () => {
+  const c = await lease(); toSettleWindow(c);
+  const p = await de.proposeSettlement(c.L, { ref: c.ref, terms: c.terms, toTenantDrops: "1200000000", toLandlordDrops: "800000000" });
+  const sigs = [await de.signSettlement(c.L, p, c.arb, c.terms), await de.signSettlement(c.L, p, c.landlord, c.terms)];
+  c.L.accounts.get(c.tenant.address).Flags |= de.LSF_DEPOSIT_AUTH;          // the tenant refuses incoming payments
+  const l0 = bal(c.L, c.landlord);
+  const r = await de.settle(c.L, c.arb, { proposal: p, signatures: sigs, releaseSecret: c.lz.releaseSecret, terms: c.terms });
+  if (!r.payouts.find(x => x.to === c.tenant.address)?.held || bal(c.L, c.landlord) - l0 !== 800000000n) return false;
+  c.L.accounts.get(c.tenant.address).Flags &= ~de.LSF_DEPOSIT_AUTH;         // later they turn it off again
+  const h = await de.proposeSettlement(c.L, { ref: c.ref, terms: c.terms, toTenantDrops: "1200000000", toLandlordDrops: "0", kind: "held" });
+  const hs = [await de.signSettlement(c.L, h, c.tenant, c.terms), await de.signSettlement(c.L, h, c.landlord, c.terms)];
+  const t0 = bal(c.L, c.tenant), x = wallet(c.L);
+  await de.payHeld(c.L, x, { proposal: h, signatures: hs, terms: c.terms });
+  return bal(c.L, c.tenant) - t0 === 1200000000n;
+});
+await control("A payout run cut short by a lost connection is finished later without paying anyone twice", async () => {
+  const c = await lease(); toSettleWindow(c);
+  const p = await de.proposeSettlement(c.L, { ref: c.ref, terms: c.terms, toTenantDrops: "1500000000", toLandlordDrops: "500000000" });
+  const sigs = [await de.signSettlement(c.L, p, c.tenant, c.terms), await de.signSettlement(c.L, p, c.landlord, c.terms)];
+  const t0 = bal(c.L, c.tenant), l0 = bal(c.L, c.landlord);
+  // the finish goes through; the first payout is applied but its answer is lost
+  const orig = c.L.submitAndWait.bind(c.L); let n = 0;
+  c.L.submitAndWait = async blob => { if (++n === 2) c.L.dropNextResponse = true; return orig(blob); };
+  let err; try { await de.settle(c.L, c.tenant, { proposal: p, signatures: sigs, releaseSecret: c.lz.releaseSecret, terms: c.terms }); } catch (e) { err = e; }
+  c.L.submitAndWait = orig;
+  if (err?.code !== "UNKNOWN_OUTCOME") return false;
+  const r = await de.submitPayouts(c.L, { proposal: p, combined: de.combineSignatures(p, sigs, c.terms), terms: c.terms });
+  const tGain = bal(c.L, c.tenant) - t0;
+  return r.length === 1 && bal(c.L, c.landlord) - l0 === 500000000n && tGain > 1499990000n && tGain <= 1500000000n;
+});
+
 finish("honest flows");

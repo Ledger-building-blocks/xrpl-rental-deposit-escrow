@@ -31,12 +31,12 @@ await attack("replay", "Re-submitting the signed payout blobs after a settlement
   const c = await lease(); toSettleWindow(c); const { p, sigs } = await go(c);
   await de.settle(c.L, c.tenant, settleArgs(c, p, sigs));
   const combined = de.combineSignatures(p, sigs, c.terms);
-  try { await de.submitPayouts(c.L, { proposal: p, combined }); return true; } catch (_) { return false; }
+  return !(await refusedWith("DUPLICATE", () => de.submitPayouts(c.L, { proposal: p, combined, terms: c.terms })));
 });
 await attack("replay", "Paying out a signed proposal without finishing the escrow (spending the settlement account's fee buffer)", async () => {
   const c = await lease({ amountDrops: "300000" }); toSettleWindow(c);   // a deposit smaller than the fee buffer
   const { p, sigs } = await go(c, ["200000", "100000"]);
-  try { await de.submitPayouts(c.L, { proposal: p, combined: de.combineSignatures(p, sigs, c.terms) }); return true; } catch (_) { return false; }
+  return !(await refusedWith("NOT_FINISHED", () => de.submitPayouts(c.L, { proposal: p, combined: de.combineSignatures(p, sigs, c.terms), terms: c.terms })));
 });
 
 /* ---- tampered proposals ---- */
