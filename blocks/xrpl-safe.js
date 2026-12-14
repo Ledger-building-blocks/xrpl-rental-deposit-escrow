@@ -167,15 +167,21 @@ export async function claimOnce(store, id) {
 /* ---------- logs ---------- */
 const SECRET_KEY = /seed|secret|fulfil|private|preimage|mnemonic|password|token|salt/i;
 const SECRET_VALUE = [/^s[1-9A-HJ-NP-Za-km-z]{24,34}$/, /^A022[0-9A-F]{4}/i, /^(ED|00)?[0-9A-F]{64}$/i];
-/** Replace anything that looks like a secret with "[redacted]" (by key name or by shape). Public keys and hashes are redacted too when unsure. */
-export function redact(v, key = "") {
+// inside free text too: seeds (s + 28..33 base58 chars) and PREIMAGE-SHA-256 fulfillments (A022 8020 + 32 bytes)
+const SECRET_IN_TEXT = [/\bs[1-9A-HJ-NP-Za-km-z]{28,33}\b/g, /A0228020[0-9A-F]{64}/gi, /\b8020[0-9A-F]{64}\b/gi];
+/** Replace anything that looks like a secret with "[redacted]" (by key name, by shape, or inside longer text).
+    Public keys and hashes are redacted too when unsure. Errors are reduced to their name, code and redacted message. */
+export function redact(v, key = "", depth = 0) {
+  if (depth > 20) return "[too deep]";
   if (SECRET_KEY.test(key)) return "[redacted]";
+  if (v instanceof Error) return redact({ name: v.name, code: v.code, message: v.message }, key, depth + 1);
   if (typeof v === "string") {
     if (SECRET_VALUE[0].test(v) || SECRET_VALUE[1].test(v)) return "[redacted]";          // seeds and fulfillments, whatever the key
-    return SECRET_VALUE[2].test(v) && !/hash|condition|commitment|lease|id$/i.test(key) ? "[redacted]" : v;
+    if (SECRET_VALUE[2].test(v) && !/hash|condition|commitment|lease|id$/i.test(key)) return "[redacted]";
+    return SECRET_IN_TEXT.reduce((t, re) => t.replace(re, "[redacted]"), v);
   }
-  if (Array.isArray(v)) return v.map(x => redact(x, key));
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redact(x, k)]));
+  if (Array.isArray(v)) return v.map(x => redact(x, key, depth + 1));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redact(x, k, depth + 1)]));
   return v;
 }
 /** One JSON line per event, with secrets redacted. */

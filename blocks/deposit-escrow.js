@@ -190,12 +190,14 @@ export async function confirmReleaseSecret(client, arbiterWallet, { terms, relea
   return { hash: r.hash };
 }
 /** Has the arbiter confirmed, from their own account in a validated transaction, holding the right release secret? */
-export async function arbiterConfirmed(client, terms, { maxPages = MAX_PAGES } = {}) {
+export async function arbiterConfirmed(client, terms, { maxPages = MAX_PAGES, beforeLedger = -1 } = {}) {
   const t = checkTerms(terms);
   if (!t.arbiter) return true;
   let marker;
   for (let page = 0; page < Math.min(maxPages, MAX_PAGES); page++) {
-    const r = await client.request({ command: "account_tx", account: t.arbiter, ledger_index_min: -1, ledger_index_max: -1, limit: 200, marker });
+    // Searched backwards from the deposit's own ledger: the arbiter confirms before the deposit is made, so nothing
+    // sent to the arbiter afterwards (a flood of tiny payments) can push the confirmation out of reach.
+    const r = await client.request({ command: "account_tx", account: t.arbiter, ledger_index_min: -1, ledger_index_max: beforeLedger, limit: 200, marker });
     for (const e of r.result.transactions || []) {
       const tx = e.tx_json || e.tx, m = tx && readMemo(tx);
       if (e.validated === true && tx.Account === t.arbiter && tx.TransactionType === "AccountSet" && e.meta?.TransactionResult === "tesSUCCESS"
@@ -243,6 +245,7 @@ export async function readDeposit(client, { owner, sequence }) {
 /** Everything wrong with a deposit compared with the agreed terms (empty list = it matches). The landlord runs this before handing over keys. */
 export async function depositProblems(client, ref, terms) {
   const t = checkTerms(terms), p = [];
+  let depositLedger = null;
   const e = await readDeposit(client, ref);
   if (!e) return ["no open deposit escrow at that reference"];
   if (e.Account !== t.tenant || ref.owner !== t.tenant) p.push("the deposit isn't from the tenant's account");
@@ -260,9 +263,10 @@ export async function depositProblems(client, ref, terms) {
     if (!j || tx.result.validated !== true || j.TransactionType !== "EscrowCreate" || j.Account !== ref.owner || (j.Sequence || j.TicketSequence) !== ref.sequence)
       p.push("the transaction hash isn't this deposit's validated EscrowCreate");
     else if (!m || m.t !== "deposit" || m.l !== t.leaseId) p.push("the deposit isn't marked with this lease ID");
+    else depositLedger = Number(tx.result.ledger_index ?? j.ledger_index);
   }
   p.push(...await settlementAccountProblems(client, t.settlementAccount, t));
-  if (t.arbiter && !(await arbiterConfirmed(client, t))) p.push("the arbiter hasn't confirmed on-ledger that they hold the right release secret (confirmReleaseSecret)");
+  if (t.arbiter && !(Number.isSafeInteger(depositLedger) && await arbiterConfirmed(client, t, { beforeLedger: depositLedger }))) p.push("the arbiter hasn't confirmed on-ledger that they hold the right release secret (confirmReleaseSecret)");
   return p;
 }
 export async function verifyDeposit(client, ref, terms) {
@@ -283,24 +287,30 @@ export async function depositStatus(client, ref) {
 const KINDS = ["deposit", "held"];
 /** Was this deposit finished (not cancelled) into the settlement account, by a validated, successful EscrowFinish?
     Looks in the deposit owner's history, where every finish or cancel of their escrow appears. */
-async function depositFinishedInto(client, ref, t) {
+async function depositFinishedInto(client, ref, t, finishHash = null) {
+  const isFinish = (tx, meta, validated) => validated === true && tx?.TransactionType === "EscrowFinish" && tx.Owner === ref.owner && tx.OfferSequence === ref.sequence
+    && meta?.TransactionResult === "tesSUCCESS" && xrpChange(meta, t.settlementAccount) === BigInt(t.amountDrops);
+  if (finishHash != null) {
+    // checked by its hash: a long (or flooded) account history can't hide it
+    checkHex(finishHash, 32, "finish transaction hash");
+    let r; try { r = await client.request({ command: "tx", transaction: finishHash }); } catch (_) { return false; }
+    return isFinish(r.result.tx_json || r.result, r.result.meta, r.result.validated);
+  }
   let marker;
   for (let page = 0; page < MAX_PAGES; page++) {
     const r = await client.request({ command: "account_tx", account: ref.owner, ledger_index_min: -1, ledger_index_max: -1, limit: 200, marker });
     for (const e of r.result.transactions || []) {
-      const tx = e.tx_json || e.tx;
-      if (e.validated === true && tx?.TransactionType === "EscrowFinish" && tx.Owner === ref.owner && tx.OfferSequence === ref.sequence
-        && e.meta?.TransactionResult === "tesSUCCESS" && xrpChange(e.meta, t.settlementAccount) === BigInt(t.amountDrops)) return true;
+      if (isFinish(e.tx_json || e.tx, e.meta, e.validated)) return true;
     }
     marker = r.result.marker; if (!marker) break;
   }
   return false;
 }
 /** A "held" release only makes sense once the deposit has left escrow, and only for money really in the settlement account. */
-async function heldProblemsOrFail(client, ref, t, needDrops) {
+async function heldProblemsOrFail(client, ref, t, needDrops, finishHash = null) {
   await requireSettlementAccount(client, t.settlementAccount, t);
   if (await readDeposit(client, ref)) fail("NOT_FINISHED", "the deposit is still in escrow: propose a normal settlement");
-  if (!(await depositFinishedInto(client, ref, t))) fail("NOT_FINISHED", "the deposit was never released into the settlement account (it was refunded, or not found)");
+  if (!(await depositFinishedInto(client, ref, t, finishHash))) fail("NOT_FINISHED", "the deposit was never released into the settlement account (it was refunded, or not found: pass the finish transaction's hash)");
   const { base, inc } = await reserves(client), s = await accountInfo(client, t.settlementAccount);
   if (BigInt(s.result.account_data.Balance) < base + inc + needDrops) fail("NOT_FUNDED", "the settlement account doesn't hold that much");
 }
@@ -353,13 +363,13 @@ function normalizeCore(p, t) {
     - "held": the deposit already left escrow into the settlement account but wasn't fully paid out (a payee refused
       incoming payments, or the payouts expired after the finish). Pays what is still there; paid with payHeld().
     Amounts are whole drops. windowLedgers: how long signers have (default ~2 hours). */
-export async function proposeSettlement(client, { ref, terms, toTenantDrops, toLandlordDrops, reasonHash = null, windowLedgers = 1800, kind = "deposit" }) {
+export async function proposeSettlement(client, { ref, terms, toTenantDrops, toLandlordDrops, reasonHash = null, windowLedgers = 1800, kind = "deposit", finishHash = null }) {
   const t = checkTerms(terms);
   if (!Number.isSafeInteger(windowLedgers) || windowLedgers < 100 || windowLedgers > MAX_LEDGER_WINDOW) fail("BAD_INPUT", `windowLedgers must be 100 to ${MAX_LEDGER_WINDOW}`);
   if (!KINDS.includes(kind)) fail("BAD_INPUT", `kind must be one of ${KINDS.join(", ")}`);
   checkAddress(ref?.owner, "deposit owner"); checkHex(ref?.hash, 32, "deposit hash");
   if (kind === "deposit") await verifyDeposit(client, ref, t);
-  else await heldProblemsOrFail(client, { owner: ref.owner, sequence: ref.sequence }, t, 0n);
+  else await heldProblemsOrFail(client, { owner: ref.owner, sequence: ref.sequence }, t, 0n, finishHash);
   const [info, now, { baseFee }] = [await accountInfo(client, t.settlementAccount), await ledgerNow(client), await reserves(client)];
   const core = { v: 1, kind, leaseId: t.leaseId, owner: ref.owner, sequence: ref.sequence, depositHash: ref.hash.toUpperCase(), amountDrops: t.amountDrops,
     settlementAccount: t.settlementAccount, toTenantDrops: checkDrops(toTenantDrops, "amount to tenant", { min: 0n }),
@@ -374,11 +384,11 @@ export async function proposeSettlement(client, { ref, terms, toTenantDrops, toL
 
 /** Everything a signer (or the submitter) checks before signing: the proposal rebuilds exactly, matches the terms and
     the ledger, and can still be applied. Returns the normalized proposal. */
-export async function checkProposal(client, proposal, terms) {
+export async function checkProposal(client, proposal, terms, { finishHash = null } = {}) {
   const t = checkTerms(terms), c = normalizeCore(proposal, t);
   const ref = { owner: c.owner, sequence: c.sequence, hash: c.depositHash };
   if (c.kind === "deposit") await verifyDeposit(client, ref, t);
-  else await heldProblemsOrFail(client, ref, t, BigInt(c.toTenantDrops) + BigInt(c.toLandlordDrops) + BigInt(c.fee) * BigInt(c.txs.length));
+  else await heldProblemsOrFail(client, ref, t, BigInt(c.toTenantDrops) + BigInt(c.toLandlordDrops) + BigInt(c.fee) * BigInt(c.txs.length), finishHash);
   const [info, now, { baseFee }] = [await accountInfo(client, t.settlementAccount), await ledgerNow(client), await reserves(client)];
   if (info.result.account_data.Sequence !== c.startSequence) fail("STALE_PROPOSAL", "the settlement account has moved on since this proposal was made: make a new one");
   if (c.lastLedgerSequence < now.index + 20) fail("STALE_PROPOSAL", "this proposal is about to expire: make a new one");
@@ -388,9 +398,9 @@ export async function checkProposal(client, proposal, terms) {
 }
 
 /** Sign a proposal (any signer-list member). Re-checks everything on the ledger first. */
-export async function signSettlement(client, proposal, wallet, terms) {
+export async function signSettlement(client, proposal, wallet, terms, { finishHash = null } = {}) {
   await requireTestNetwork(client);
-  const t = checkTerms(terms), c = await checkProposal(client, proposal, t);
+  const t = checkTerms(terms), c = await checkProposal(client, proposal, t, { finishHash });
   if (!signersOf(t).includes(wallet.address)) fail("WRONG_SIGNER", "this account isn't on the settlement account's signer list");
   return { proposalId: c.proposalId, signer: wallet.address, blobs: c.txs.map(tx => wallet.sign(tx, true).tx_blob) };
 }
@@ -456,11 +466,12 @@ export async function settle(client, submitter, { proposal, signatures, releaseS
     fin = await submit(client, submitter, { TransactionType: "EscrowFinish", Account: submitter.address, Owner: c.owner, OfferSequence: c.sequence, Condition: t.condition, Fulfillment: releaseSecret.toUpperCase() });
     if (xrpChange(fin.meta, t.settlementAccount) !== BigInt(c.amountDrops)) fail("SHORT_DELIVERY", "the settlement account didn't receive the full deposit");
     log?.("deposit.finished", { lease: c.leaseId, hash: fin.hash });
-    const payouts = await submitPayouts(client, { proposal: c, combined, terms: t }, { log });
+    const payouts = await submitPayouts(client, { proposal: c, combined, terms: t, finishHash: fin.hash }, { log });
     return { finishHash: fin.hash, payouts, warnings };
   } catch (err) {
     // nothing reached the ledger (or it was definitely refused): free the claim so a corrected attempt can run
     if (!sent || (!fin && (err.code === "TX_FAILED" || err.code === "REJECTED"))) await processed?.delete?.(id);
+    if (fin && err && typeof err === "object") err.finishHash = fin.hash;   // keep it to finish the payouts later
     throw err;
   }
 }
@@ -470,10 +481,10 @@ const PAYEE_REFUSED = ["tecDST_TAG_NEEDED", "tecNO_PERMISSION", "tecNO_DST", "te
 /** Submit the fully signed payouts. Also usable on its own to finish a settlement whose EscrowFinish went through
     but whose payouts didn't (for example after a dropped connection). Refuses unless the deposit is already in the
     settlement account, so signed payouts can never be paid out of anything else. */
-export async function submitPayouts(client, { proposal, combined, terms }, { log } = {}) {
+export async function submitPayouts(client, { proposal, combined, terms, finishHash = null }, { log } = {}) {
   const t = checkTerms(terms), c = normalizeCore(proposal, t);
   if (await readDeposit(client, { owner: c.owner, sequence: c.sequence })) fail("NOT_FINISHED", "the deposit is still in escrow: use settle()");
-  if (!(await depositFinishedInto(client, { owner: c.owner, sequence: c.sequence }, t))) fail("NOT_FINISHED", "the deposit was never released into the settlement account (it was refunded): these payouts can't be used");
+  if (!(await depositFinishedInto(client, { owner: c.owner, sequence: c.sequence }, t, finishHash))) fail("NOT_FINISHED", "the deposit was never released into the settlement account (it was refunded): these payouts can't be used");
   if (!combined || combined.proposalId !== c.proposalId || !Array.isArray(combined.blobs) || combined.blobs.length !== c.txs.length) fail("BAD_SIGNATURES", "these signatures are for a different proposal");
   // Payouts already applied (their sequence is used up) are skipped, so a payout run cut short can be finished safely.
   const { base, inc } = await reserves(client), s = await accountInfo(client, t.settlementAccount);
@@ -503,15 +514,15 @@ export async function submitPayouts(client, { proposal, combined, terms }, { log
 }
 
 /** Pay out a "held" proposal (money already in the settlement account), signed by 2 signers. Anyone can submit it. */
-export async function payHeld(client, submitter, { proposal, signatures, terms }, { processed, log } = {}) {
+export async function payHeld(client, submitter, { proposal, signatures, terms, finishHash = null }, { processed, log } = {}) {
   await requireTestNetwork(client);
-  const t = checkTerms(terms), c = await checkProposal(client, proposal, t);
+  const t = checkTerms(terms), c = await checkProposal(client, proposal, t, { finishHash });
   if (c.kind !== "held") fail("BAD_PROPOSAL", "this proposal splits the escrowed deposit: use settle()");
   const combined = combineSignatures(c, signatures, t);
   for (const k of combined.keys) if (!await keyAllowed(client, k.account, k.key)) fail("BAD_SIGNATURES", `${k.account} signed with a key that can't sign for it`);
   const id = "held:" + c.proposalId;
   await claimOnce(processed, id);
-  try { return { payouts: await submitPayouts(client, { proposal: c, combined, terms: t }, { log }) }; }
+  try { return { payouts: await submitPayouts(client, { proposal: c, combined, terms: t, finishHash }, { log }) }; }
   catch (err) { if (err.code !== "UNKNOWN_OUTCOME") await processed?.delete?.(id); throw err; }
 }
 

@@ -19,6 +19,16 @@ export class FakeLedger {
     this.dropNextResponse = false; this.feeOverride = null;
   }
   /* ---- test controls ---- */
+  /** Add n tiny incoming payments to an account's history (a flood), without signing each one. */
+  flood(account, n) {
+    this.advance(4);   // all in one ledger, as a real flood would be (a few ledgers at most)
+    for (let i = 0; i < n; i++) {
+      const hash = (i.toString(16).padStart(8, "0") + account).slice(0, 64).padEnd(64, "F").toUpperCase().replace(/[^0-9A-F]/g, "E");
+      const tx = { TransactionType: "Payment", Account: "rrrrrrrrrrrrrrrrrrrrrhoLvTp", Destination: account, Amount: "1", hash };
+      this.txs.set(hash + i, { tx, meta: { TransactionResult: "tesSUCCESS", AffectedNodes: [] }, hash: hash + i, ledger_index: this.index, close_time: this.closeTime });
+      if (!this.byAccount.has(account)) this.byAccount.set(account, []); this.byAccount.get(account).push(hash + i);
+    }
+  }
   fund(address, drops) { const a = this.acct(address, true); a.Balance += BigInt(drops); }
   advance(seconds) { this.closeTime += seconds; this.index += 1; }
   acct(address, create = false) {
@@ -50,10 +60,16 @@ export class FakeLedger {
         const e = this.escrows.get(`${r.escrow.owner}:${r.escrow.seq}`); if (!e) throw rippleErr("entryNotFound");
         return { result: { node: { LedgerEntryType: "Escrow", ...e }, validated: true } };
       }
-      case "tx": { const t = this.txs.get(String(r.transaction).toUpperCase()); if (!t) throw rippleErr("txnNotFound"); return { result: { tx_json: t.tx, meta: t.meta, validated: true, hash: t.hash, ledger_index: t.ledger_index } }; }
+      case "tx": { const t = this.txs.get(String(r.transaction).toUpperCase()); if (!t) throw rippleErr("txnNotFound"); return { result: { tx_json: t.tx, meta: t.meta, validated: true, hash: t.hash, ledger_index: t.ledger_index, close_time_iso: xrpl.rippleTimeToISOTime(t.close_time) } }; }
       case "account_tx": {
-        const list = (this.byAccount.get(r.account) || []).map(h => this.txs.get(h));
-        return { result: { transactions: list.map(t => ({ tx_json: t.tx, meta: t.meta, hash: t.hash, ledger_index: t.ledger_index, validated: true, close_time_iso: xrpl.rippleTimeToISOTime(t.close_time) })) } };
+        // like rippled: newest first unless forward, a ledger range (-1 = no bound), pages of `limit` with a marker
+        const lo = r.ledger_index_min ?? -1, hi = r.ledger_index_max ?? -1;
+        let list = (this.byAccount.get(r.account) || []).map(h => this.txs.get(h))
+          .filter(t => (lo === -1 || t.ledger_index >= lo) && (hi === -1 || t.ledger_index <= hi));
+        if (!r.forward) list = list.reverse();
+        const start = r.marker ? r.marker.i : 0, limit = Math.min(r.limit ?? 200, 400), page = list.slice(start, start + limit);
+        return { result: { transactions: page.map(t => ({ tx_json: t.tx, meta: t.meta, hash: t.hash, ledger_index: t.ledger_index, validated: true, close_time_iso: xrpl.rippleTimeToISOTime(t.close_time) })),
+          ...(start + limit < list.length ? { marker: { i: start + limit } } : {}) } };
       }
       default: throw rippleErr("unknownCmd");
     }

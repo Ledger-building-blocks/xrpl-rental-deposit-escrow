@@ -107,9 +107,36 @@ export async function anchorPhotoSet(client, wallet, { leaseId, stage, commitmen
   return { hash: r.hash, ledgerIndex, closeTime: Number(l.result.ledger.close_time), commitment: c, stage };
 }
 
+function anchorOf(e, tx, lease, role, account) {
+  const meta = e.meta;
+  if (!tx || e.validated !== true || tx.Account !== account || tx.TransactionType !== "AccountSet") return null;
+  if (!meta || meta.TransactionResult !== "tesSUCCESS") return null;
+  const m = readMemo(tx);
+  if (!m || m.t !== "photos" || m.v !== 1 || m.l !== lease || !STAGES.includes(m.s) || typeof m.c !== "string" || !/^[0-9A-F]{64}$/.test(m.c)) return null;
+  const closeTime = e.close_time_iso ? xrpl.isoTimeToRippleTime(e.close_time_iso) : Number(tx.date);
+  return { role, account, stage: m.s, commitment: m.c, hash: e.hash || tx.hash, ledgerIndex: Number(e.ledger_index ?? tx.ledger_index), closeTime };
+}
+/** Check one anchor by its transaction hash (each party keeps the hashes of their anchors with the photos). A long or
+    flooded account history can't hide an anchor checked this way. Returns the anchor, or null if it isn't a valid one. */
+export async function verifyAnchor(client, hash, { leaseId, parties }) {
+  const lease = checkHex(leaseId, 32, "lease ID"), h = checkHex(hash, 32, "anchor hash");
+  if (!parties || typeof parties !== "object") fail("BAD_INPUT", "parties must name the accounts, e.g. { tenant, landlord }");
+  let r; try { r = await client.request({ command: "tx", transaction: h }); } catch (_) { return null; }
+  const tx = r.result.tx_json || r.result;
+  const role = Object.entries(parties).find(([, a]) => checkAddress(a, "party") === tx?.Account)?.[0];
+  if (!role) return null;
+  const a = anchorOf({ ...r.result, hash: h }, tx, lease, role, tx.Account);
+  if (a && !Number.isSafeInteger(a.closeTime)) {
+    const l = await client.request({ command: "ledger", ledger_index: a.ledgerIndex });
+    if (l.result.validated !== true) return null;
+    a.closeTime = Number(l.result.ledger.close_time);
+  }
+  return a;
+}
+
 /** Every photo anchor for one lease made by the given parties' OWN accounts, oldest first, from validated ledgers only.
     Memos sent by anyone else, or on any other transaction type, are ignored: a memo is evidence, never authorization. */
-export async function readAnchors(client, { leaseId, parties, maxPages = MAX_PAGES }) {
+export async function readAnchors(client, { leaseId, parties, maxPages = MAX_PAGES, fromLedger = -1, toLedger = -1 }) {
   const lease = checkHex(leaseId, 32, "lease ID");
   if (!parties || typeof parties !== "object") fail("BAD_INPUT", "parties must name the accounts to read, e.g. { tenant, landlord }");
   const out = [];
@@ -117,15 +144,10 @@ export async function readAnchors(client, { leaseId, parties, maxPages = MAX_PAG
     checkAddress(account, role);
     let marker;
     for (let page = 0; page < Math.min(maxPages, MAX_PAGES); page++) {
-      const r = await client.request({ command: "account_tx", account, ledger_index_min: -1, ledger_index_max: -1, forward: true, limit: 200, marker });
+      const r = await client.request({ command: "account_tx", account, ledger_index_min: fromLedger, ledger_index_max: toLedger, forward: true, limit: 200, marker });
       for (const e of r.result.transactions || []) {
-        const tx = e.tx_json || e.tx, meta = e.meta;
-        if (!tx || e.validated !== true || tx.Account !== account || tx.TransactionType !== "AccountSet") continue;
-        if (!meta || meta.TransactionResult !== "tesSUCCESS") continue;
-        const m = readMemo(tx);
-        if (!m || m.t !== "photos" || m.v !== 1 || m.l !== lease || !STAGES.includes(m.s) || typeof m.c !== "string" || !/^[0-9A-F]{64}$/.test(m.c)) continue;
-        const closeTime = e.close_time_iso ? xrpl.isoTimeToRippleTime(e.close_time_iso) : Number(tx.date);
-        out.push({ role, account, stage: m.s, commitment: m.c, hash: e.hash || tx.hash, ledgerIndex: Number(e.ledger_index ?? tx.ledger_index), closeTime });
+        const a = anchorOf(e, e.tx_json || e.tx, lease, role, account);
+        if (a) out.push(a);
       }
       marker = r.result.marker; if (!marker) break;
       if (page === Math.min(maxPages, MAX_PAGES) - 1) fail("TOO_MUCH_HISTORY", `${role}'s account history is longer than ${maxPages} pages: read it with a bigger limit or an indexer`);
