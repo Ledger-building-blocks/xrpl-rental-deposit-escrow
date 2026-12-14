@@ -467,7 +467,7 @@ export async function settle(client, submitter, { proposal, signatures, releaseS
   const t = checkTerms(terms), id = "settle:" + t.leaseId;
   // claim the lease first, so two settle calls racing each other can't both get through the checks
   await claimOnce(processed, id);
-  let fin, sent = false;
+  let fin;
   try {
     const c = await checkProposal(client, proposal, t);
     if (c.kind !== "deposit") fail("BAD_PROPOSAL", "this proposal releases held money: use payHeld()");
@@ -482,7 +482,6 @@ export async function settle(client, submitter, { proposal, signatures, releaseS
     // A payee who blocks incoming payments (deposit authorization, destination tags) doesn't stop the settlement:
     // the other share is still paid, and the blocked share waits in the settlement account for 2 signers.
     const warnings = [...await payeeProblems(client, t.tenant, "tenant"), ...await payeeProblems(client, t.landlord, "landlord")];
-    sent = true;
     fin = await submit(client, submitter, { TransactionType: "EscrowFinish", Account: submitter.address, Owner: c.owner, OfferSequence: c.sequence, Condition: t.condition, Fulfillment: releaseSecret.toUpperCase() });
     if (xrpChange(fin.meta, t.settlementAccount) !== BigInt(c.amountDrops)) fail("SHORT_DELIVERY", "the settlement account didn't receive the full deposit");
     log?.("deposit.finished", { lease: c.leaseId, hash: fin.hash });
@@ -490,7 +489,9 @@ export async function settle(client, submitter, { proposal, signatures, releaseS
     return { finishHash: fin.hash, payouts, warnings };
   } catch (err) {
     // nothing reached the ledger (or it was definitely refused): free the claim so a corrected attempt can run
-    if (!sent || (!fin && (err.code === "TX_FAILED" || err.code === "REJECTED"))) await processed?.delete?.(id);
+    // the finish definitely didn't happen (refused before sending, or by the ledger): free the claim for a retry.
+    // Only an unknown outcome keeps it, because the finish may have gone through.
+    if (!fin && err?.code !== "UNKNOWN_OUTCOME") await processed?.delete?.(id);
     if (fin && err && typeof err === "object") err.finishHash = fin.hash;   // keep it to finish the payouts later
     throw err;
   }
@@ -550,7 +551,8 @@ export async function payHeld(client, submitter, { proposal, signatures, terms, 
 export async function refund(client, anyWallet, ref, { log } = {}) {
   await requireTestNetwork(client);
   const e = await readDeposit(client, ref);
-  if (!e) return { alreadyClosed: true };
+  // gone already: it was either settled or refunded. Don't claim which: callers look at its history.
+  if (!e) return { alreadyClosed: true, refundedDrops: null };
   const now = await ledgerNow(client);
   if (now.closeTime <= e.CancelAfter) fail("TOO_EARLY", "the grace period isn't over yet (by ledger time)", { cancelAfter: e.CancelAfter, now: now.closeTime });
   const r = await submit(client, anyWallet, { TransactionType: "EscrowCancel", Account: anyWallet.address, Owner: ref.owner, OfferSequence: ref.sequence });
