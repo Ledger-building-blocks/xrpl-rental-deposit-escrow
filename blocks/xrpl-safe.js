@@ -148,16 +148,19 @@ export function readMemo(tx) {
 
 /* ---------- idempotency ---------- */
 /** Remembers which action IDs were already processed. Pass your own store with the same has/add shape to persist it. */
+/** In-memory action-ID store. A real deployment passes its own store with the same methods, backed by a database
+    whose claim() is a single atomic "insert if absent" (a unique key), so two processes can't both claim one ID. */
 export class ProcessedIds {
   constructor() { this.ids = new Set(); }
   has(id) { return this.ids.has(id); }
-  add(id) { this.ids.add(id); }
+  claim(id) { if (this.ids.has(id)) return false; this.ids.add(id); return true; }
+  delete(id) { this.ids.delete(id); }
 }
-/** Claim an action ID exactly once; a second claim is refused. */
+/** Claim an action ID exactly once; a second claim is refused. The claim is one atomic step, never check-then-add. */
 export async function claimOnce(store, id) {
   if (!store) return;
-  if (await store.has(id)) fail("DUPLICATE", `action ${id.slice(0, 40)} was already processed`);
-  await store.add(id);
+  if (typeof store.claim !== "function") fail("BAD_INPUT", "the ID store must have an atomic claim(id) method");
+  if (!(await store.claim(id))) fail("DUPLICATE", `action ${id.slice(0, 40)} was already processed`);
 }
 
 /* ---------- logs ---------- */

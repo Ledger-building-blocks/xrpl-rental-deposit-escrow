@@ -12,7 +12,7 @@
 import * as xrpl from "xrpl";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes, utf8ToBytes, concatBytes, randomBytes } from "@noble/hashes/utils.js";
-import { checkAddress, checkHex, fail, memo, readMemo, submit, sameSecret, MAX_PAGES } from "./xrpl-safe.js";
+import { checkAddress, checkHex, fail, memo, readMemo, submit, sameSecret, requireTestNetwork, MAX_PAGES } from "./xrpl-safe.js";
 
 export const MAX_PHOTOS = 500;
 export const MAX_PHOTO_BYTES = 64 * 1024 * 1024;
@@ -97,6 +97,7 @@ export function verifyInclusion(photoHash, proof, { root, salt, commitment }) {
 /* ---------- anchoring on the ledger ---------- */
 /** Anchor a photo-set commitment from your own account (a no-op AccountSet with a memo). Returns the ledger close time that timestamps it. */
 export async function anchorPhotoSet(client, wallet, { leaseId, stage, commitment }) {
+  await requireTestNetwork(client);
   const lease = checkHex(leaseId, 32, "lease ID"), c = checkHex(commitment, 32, "commitment");
   if (!STAGES.includes(stage)) fail("BAD_INPUT", `stage must be one of ${STAGES.join(", ")}`);
   const r = await submit(client, wallet, { TransactionType: "AccountSet", Account: wallet.address, Memos: memo({ t: "photos", v: 1, l: lease, s: stage, c }) });
