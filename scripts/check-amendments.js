@@ -15,11 +15,14 @@ const idOf = name => bytesToHex(sha512(utf8ToBytes(name)).slice(0, 32)).toUpperC
 export async function checkAmendments(client, names = NEEDED) {
   const out = {};
   let listed = null;
-  try { const r = await client.request({ command: "ledger_entry", index: AMENDMENTS_INDEX, ledger_index: "validated" }); listed = new Set(r.result.node.Amendments || []); } catch (_) {}
+  try { const r = await client.request({ command: "ledger_entry", index: AMENDMENTS_INDEX, ledger_index: "validated" }); listed = new Set(r.result.node.Amendments || []);
+    if (process.env.VERBOSE) console.log("Amendments object:", listed.size, "entries; needed listed:", names.map(n => `${n}=${listed.has(idOf(n))}`).join(" ")); }
+  catch (e) { if (process.env.VERBOSE) console.log("Amendments object unreadable:", e.message); }
   for (const n of names) {
     let state = "unknown";
     try {
       const r = await client.request({ command: "feature", feature: n });
+      if (process.env.VERBOSE) console.log(n, JSON.stringify(r.result));
       const f = Object.values(r.result).find(v => v && typeof v === "object" && v.name === n) || r.result[idOf(n)];
       if (f && typeof f.enabled === "boolean") state = f.enabled ? "enabled" : "not enabled";
     } catch (_) {}

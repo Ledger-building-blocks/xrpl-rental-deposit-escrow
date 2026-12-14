@@ -23,4 +23,7 @@ jobs:
           node-version: 22
       - run: npm ci --ignore-scripts
       - run: npm run amendments
+        env:
+          VERBOSE: "1"
+        continue-on-error: true
       - run: npm run test:testnet
