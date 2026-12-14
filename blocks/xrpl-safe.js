@@ -30,11 +30,11 @@ export function checkAddress(a, what = "address") {
   if (typeof a !== "string" || a.length < 25 || a.length > 35 || !xrpl.isValidClassicAddress(a)) fail("BAD_INPUT", `${what} is not a valid XRPL classic address`);
   return a;
 }
-/** Whole drops as a decimal string (or a safe integer). Floats, signs, exponents and leading zeros are refused. */
+/** Whole drops as a decimal string (or a BigInt). JS numbers, floats, signs, exponents and leading zeros are refused:
+    a number can silently lose precision, so amounts never travel as numbers. */
 export function checkDrops(v, what = "amount", { min = 1n, max = MAX_DEPOSIT_DROPS } = {}) {
   let s;
   if (typeof v === "string") s = v;
-  else if (typeof v === "number" && Number.isSafeInteger(v)) s = String(v);
   else if (typeof v === "bigint") s = v.toString();
   else fail("BAD_INPUT", `${what} must be whole drops as a string`);
   if (!/^(0|[1-9][0-9]{0,17})$/.test(s)) fail("BAD_INPUT", `${what} must be whole drops (digits only, no decimals)`);
@@ -102,7 +102,8 @@ async function waitFor(client, blob, hash) {
     throw new RdeError("REJECTED", `transaction ${hash} was not applied`, { hash, cause: e.message });
   }
   const meta = res.result.meta;
-  if (res.result.validated !== true || !meta || typeof meta !== "object") fail("NOT_VALIDATED", `transaction ${hash} has no validated result`, { hash });
+  // an answer that isn't from a validated ledger isn't final: treat it exactly like a lost answer
+  if (res.result.validated !== true || !meta || typeof meta !== "object") fail("UNKNOWN_OUTCOME", `transaction ${hash} has no validated result yet: look it up before retrying`, { unknownOutcome: true, hash });
   if (meta.TransactionResult !== "tesSUCCESS") fail("TX_FAILED", `transaction ${hash} failed with ${meta.TransactionResult}`, { hash, result: meta.TransactionResult });
   return res.result;
 }

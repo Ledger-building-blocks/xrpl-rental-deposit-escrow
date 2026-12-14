@@ -281,10 +281,26 @@ export async function depositStatus(client, ref) {
 
 /* ---------- settlement: propose, check, sign, combine, settle ---------- */
 const KINDS = ["deposit", "held"];
+/** Was this deposit finished (not cancelled) into the settlement account, by a validated, successful EscrowFinish?
+    Looks in the deposit owner's history, where every finish or cancel of their escrow appears. */
+async function depositFinishedInto(client, ref, t) {
+  let marker;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const r = await client.request({ command: "account_tx", account: ref.owner, ledger_index_min: -1, ledger_index_max: -1, limit: 200, marker });
+    for (const e of r.result.transactions || []) {
+      const tx = e.tx_json || e.tx;
+      if (e.validated === true && tx?.TransactionType === "EscrowFinish" && tx.Owner === ref.owner && tx.OfferSequence === ref.sequence
+        && e.meta?.TransactionResult === "tesSUCCESS" && xrpChange(e.meta, t.settlementAccount) === BigInt(t.amountDrops)) return true;
+    }
+    marker = r.result.marker; if (!marker) break;
+  }
+  return false;
+}
 /** A "held" release only makes sense once the deposit has left escrow, and only for money really in the settlement account. */
 async function heldProblemsOrFail(client, ref, t, needDrops) {
   await requireSettlementAccount(client, t.settlementAccount, t);
   if (await readDeposit(client, ref)) fail("NOT_FINISHED", "the deposit is still in escrow: propose a normal settlement");
+  if (!(await depositFinishedInto(client, ref, t))) fail("NOT_FINISHED", "the deposit was never released into the settlement account (it was refunded, or not found)");
   const { base, inc } = await reserves(client), s = await accountInfo(client, t.settlementAccount);
   if (BigInt(s.result.account_data.Balance) < base + inc + needDrops) fail("NOT_FUNDED", "the settlement account doesn't hold that much");
 }
@@ -457,6 +473,7 @@ const PAYEE_REFUSED = ["tecDST_TAG_NEEDED", "tecNO_PERMISSION", "tecNO_DST", "te
 export async function submitPayouts(client, { proposal, combined, terms }, { log } = {}) {
   const t = checkTerms(terms), c = normalizeCore(proposal, t);
   if (await readDeposit(client, { owner: c.owner, sequence: c.sequence })) fail("NOT_FINISHED", "the deposit is still in escrow: use settle()");
+  if (!(await depositFinishedInto(client, { owner: c.owner, sequence: c.sequence }, t))) fail("NOT_FINISHED", "the deposit was never released into the settlement account (it was refunded): these payouts can't be used");
   if (!combined || combined.proposalId !== c.proposalId || !Array.isArray(combined.blobs) || combined.blobs.length !== c.txs.length) fail("BAD_SIGNATURES", "these signatures are for a different proposal");
   // Payouts already applied (their sequence is used up) are skipped, so a payout run cut short can be finished safely.
   const { base, inc } = await reserves(client), s = await accountInfo(client, t.settlementAccount);

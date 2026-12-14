@@ -107,9 +107,9 @@ await control("A corrected photo set: the earliest set both parties anchored cou
 });
 
 /* ---- small helpers ---- */
-await control("Amounts: whole-drop strings work; floats, signs, exponents and leading zeros are refused", () => {
-  const bad = [1.5, "1.5", "-1", "1e6", "01", "", " 1", NaN, Infinity, null, {}];
-  return checkDrops("1000000") === "1000000" && checkDrops(25) === "25" && bad.every(b => { try { checkDrops(b); return false; } catch (_) { return true; } });
+await control("Amounts: whole-drop strings work; numbers, floats, signs, exponents and leading zeros are refused", () => {
+  const bad = [25, 1.5, "1.5", "-1", "1e6", "01", "", " 1", NaN, Infinity, null, {}];
+  return checkDrops("1000000") === "1000000" && checkDrops(25n) === "25" && bad.every(b => { try { checkDrops(b); return false; } catch (_) { return true; } });
 });
 await control("Logs: seeds and release secrets are redacted wherever they appear; hashes stay readable", () => {
   const lines = []; const log = createLogger(l => lines.push(l));

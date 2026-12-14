@@ -14,7 +14,7 @@
   },
   "scripts": {
     "lint": "node scripts/lint.js",
-    "test": "node test/setup.test.js && node test/flows.test.js && node test/attacks1.test.js",
+    "test": "node test/setup.test.js && node test/flows.test.js && node test/attacks1.test.js && node test/attacks2.test.js",
     "test:testnet": "node test/testnet.integration.js",
     "amendments": "node scripts/check-amendments.js",
     "demo": "node demo/testnet-demo.js"
