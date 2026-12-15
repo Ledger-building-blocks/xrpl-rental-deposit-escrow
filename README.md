@@ -71,7 +71,7 @@ The ledger shows the four account addresses and the signer list, the deposit amo
 - **The arbiter is a tie-breaker.** Arbiter plus one side can settle without the other. Choose someone both sides trust.
 - **The release secret matters.** It stays with the tenant and the arbiter until a settlement. If it leaks, nobody can take the deposit with it, but the deposit could be moved into the settlement account early, after which two signatures are needed to pay it out and the automatic refund no longer applies.
 - **Without an arbiter**, a disagreement ends in the default refund to the tenant.
-- **One server is trusted** for reads, and only validated results count. A real deployment should read from more than one.
+- **One server is trusted** for reads, and only validated results count. A real deployment should read from more than one. `blocks/ledger-quorum.js` reads from several servers at once and stops if they disagree.
 - **One-time action IDs** are kept in memory in the examples. A real deployment passes a store with an atomic `claim(id)` backed by a database.
 
 ## How it's been tested
@@ -81,6 +81,23 @@ The ledger shows the four account addresses and the signer list, the deposit amo
 - Testnet checks of the three stories and the main failure paths, on every push.
 - CI runs lint, all tests and `npm audit` on every push and pull request, with read-only permissions. Dependencies are pinned and locked; install scripts don't run.
 
+## Reading from more than one server
+
+By default every read trusts the one server you connect to. `blocks/ledger-quorum.js` takes that trust away: give it two or more independent servers and use the result anywhere a `client` is expected.
+
+```js
+import xrpl from "xrpl";
+import { quorumClient } from "./blocks/ledger-quorum.js";
+
+const client = quorumClient([
+  new xrpl.Client("wss://s.altnet.rippletest.net:51233"),
+  new xrpl.Client("wss://testnet.xrpl-labs.com"),
+]);
+await client.connect();
+```
+
+Every read is pinned to the same validated ledger on all the servers, and the answers must match or the read stops with an error. A submitted transaction's final result is confirmed on the other servers too. The same server given twice is refused. `test/ledger-quorum.test.js` runs 20 lying-server attacks against it (hidden records, invented records, a wrong balance, a server that is behind, a different network), all blocked.
+
 ## Future tech
 
 - **Token Escrow (XLS-85):** hold a deposit in a stablecoin instead of XRP.
@@ -88,7 +105,6 @@ The ledger shows the four account addresses and the signer list, the deposit amo
 - **Smart Escrows:** let the escrow itself check the agreed split, without a settlement account.
 - **XRPL Credentials:** show that an arbiter is a recognised rental board or mediator.
 - **Sealed delivery of the release secret** to the arbiter, encrypted to them alone.
-- **Several servers:** read from two or more independent servers and compare.
 
 ## Security
 

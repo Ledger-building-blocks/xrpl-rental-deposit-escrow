@@ -2,6 +2,10 @@
 
 Every fix here was found by a round of deliberate attacks against the code, run after the previous round's fixes. Problems are described only after they're fixed, in general terms, and each fix comes with a test that proves it (`test/attacksN.test.js`). The rounds themselves are summarised in [`SECURITY-LOG.md`](SECURITY-LOG.md).
 
+## Lying-server guard (December 2026)
+
+Added `blocks/ledger-quorum.js`: read through two or more independent servers that must agree, with every read pinned to the same validated ledger and every submitted transaction's result confirmed on the other servers. `test/ledger-quorum.test.js` runs 20 lying-server attacks against it, all blocked, plus 6 honest checks.
+
 ## 0.1.0 — first release (December 2026)
 
 The core building block: a locked-down 2-of-3 settlement account, a deposit escrow gated by a release secret with an automatic refund deadline, the landlord's check before move-in, the arbiter's on-ledger confirmation of the secret, signed split proposals that every signer rebuilds before signing, settling, releasing held money, salted photo-set commitments with single-photo proofs and ledger-timestamped anchors, validated-only submitting and redacting logs. Five attack rounds; the fifth found nothing serious.
