@@ -60,7 +60,10 @@ export class FakeLedger {
         const e = this.escrows.get(`${r.escrow.owner}:${r.escrow.seq}`); if (!e) throw rippleErr("entryNotFound");
         return { result: { node: { LedgerEntryType: "Escrow", ...e }, validated: true } };
       }
-      case "tx": { const t = this.txs.get(String(r.transaction).toUpperCase()); if (!t) throw rippleErr("txnNotFound"); return { result: { tx_json: t.tx, meta: t.meta, validated: true, hash: t.hash, ledger_index: t.ledger_index, close_time_iso: xrpl.rippleTimeToISOTime(t.close_time) } }; }
+      case "tx": {
+        // A connection outage also interrupts the immediate reconciliation read.
+        if (this.offlineForLookup) { this.offlineForLookup = false; throw new Error("connection unavailable"); }
+        const t = this.txs.get(String(r.transaction).toUpperCase()); if (!t) throw rippleErr("txnNotFound"); return { result: { tx_json: t.tx, meta: t.meta, validated: true, hash: t.hash, ledger_index: t.ledger_index, close_time_iso: xrpl.rippleTimeToISOTime(t.close_time) } }; }
       case "account_tx": {
         // like rippled: newest first unless forward, a ledger range (-1 = no bound), pages of `limit` with a marker
         const lo = r.ledger_index_min ?? -1, hi = r.ledger_index_max ?? -1;
@@ -100,7 +103,7 @@ export class FakeLedger {
     const rec = { tx: { ...tx, hash }, meta, hash, ledger_index: this.index, close_time: this.closeTime };
     this.txs.set(hash, rec);
     for (const k of new Set([tx.Account, tx.Destination, tx.Owner].filter(Boolean))) { if (!this.byAccount.has(k)) this.byAccount.set(k, []); this.byAccount.get(k).push(hash); }
-    if (this.dropNextResponse) { this.dropNextResponse = false; throw new Error("websocket was closed"); }
+    if (this.dropNextResponse) { this.offlineForLookup = this.dropNextResponse === "offline"; this.dropNextResponse = false; throw new Error("websocket was closed"); }
     return { result: { validated: true, meta, hash, ledger_index: this.index, tx_json: { ...tx }, close_time_iso: xrpl.rippleTimeToISOTime(this.closeTime) } };
   }
   /** Signature, sequence, expiry and fee checks (tem/tef/tel: nothing is applied). */

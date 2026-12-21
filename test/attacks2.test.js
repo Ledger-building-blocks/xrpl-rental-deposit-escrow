@@ -214,7 +214,7 @@ await attack("server", "A transaction result that isn't validated yet is treated
 await attack("server", "After a lost answer on the finish, retrying settle() pays twice or reports success it can't know", async () => {
   const c = await lease(); toSettleWindow(c); const { p, sigs } = await go(c); const processed = new ProcessedIds();
   c.L.dropNextResponse = true;
-  const first = await refusedWith("UNKNOWN_OUTCOME", () => de.settle(c.L, c.tenant, settleArgs(c, p, sigs), { processed }));
+  const first = await de.settle(c.L, c.tenant, settleArgs(c, p, sigs), { processed });
   const second = await refusedWith("DUPLICATE", () => de.settle(c.L, c.tenant, settleArgs(c, p, sigs), { processed }));
   return !(first && second);
 });

@@ -129,7 +129,7 @@ await attack("logs", "An error carrying the release secret or a seed is logged a
 await control("A settlement interrupted after the finish is completed with the finish hash, even with a flooded history", async () => {
   const c = await lease(); toSettleWindow(c); const { p, sigs } = await go(c);
   const orig = c.L.submitAndWait.bind(c.L); let n = 0;
-  c.L.submitAndWait = async blob => { if (++n === 2) c.L.dropNextResponse = true; return orig(blob); };
+  c.L.submitAndWait = async blob => { if (++n === 2) c.L.dropNextResponse = "offline"; return orig(blob); };
   let err; try { await de.settle(c.L, c.tenant, settleArgs(c, p, sigs)); } catch (e) { err = e; }
   c.L.submitAndWait = orig; c.L.flood(c.tenant.address, 12000);
   if (err?.code !== "UNKNOWN_OUTCOME" || !err.finishHash) return false;

@@ -145,7 +145,7 @@ await control("A payout run cut short by a lost connection is finished later wit
   const t0 = bal(c.L, c.tenant), l0 = bal(c.L, c.landlord);
   // the finish goes through; the first payout is applied but its answer is lost
   const orig = c.L.submitAndWait.bind(c.L); let n = 0;
-  c.L.submitAndWait = async blob => { if (++n === 2) c.L.dropNextResponse = true; return orig(blob); };
+  c.L.submitAndWait = async blob => { if (++n === 2) c.L.dropNextResponse = "offline"; return orig(blob); };
   let err; try { await de.settle(c.L, c.tenant, { proposal: p, signatures: sigs, releaseSecret: c.lz.releaseSecret, terms: c.terms }); } catch (e) { err = e; }
   c.L.submitAndWait = orig;
   if (err?.code !== "UNKNOWN_OUTCOME") return false;

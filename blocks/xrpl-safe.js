@@ -90,21 +90,51 @@ export async function reserves(client) {
 }
 
 /* ---------- submitting ---------- */
-const DEFINITE = /\b(tem|tef|tel)[A-Z_]{3,}|LastLedgerSequence/i;
-async function waitFor(client, blob, hash) {
+// A transport error is not a final ledger result. Never submit again here.
+async function afterError(client, hash, lastLedger, error) {
+  async function lookup() {
+    try {
+      const { result } = await client.request({ command: "tx", transaction: hash });
+      const returned = result?.hash ?? result?.tx_json?.hash;
+      if (typeof returned !== "string" || returned.toUpperCase() !== hash.toUpperCase()) return null;
+      if (result.validated === true && typeof result.meta?.TransactionResult === "string")
+        return { result: { ...result, hash } };
+    } catch (err) {
+      if (err?.data?.error === "txnNotFound" && err.data.searched_all !== false) return "missing";
+    }
+    return null;
+  }
+  const first = await lookup();
+  if (first?.result) return first;
+  let expired = false;
+  try {
+    const { result } = await client.request({ command: "ledger", ledger_index: "validated" });
+    const index = Number(result.ledger_index ?? result.ledger?.ledger_index);
+    expired = result.validated === true && Number.isSafeInteger(index) &&
+      Number.isSafeInteger(lastLedger) && lastLedger > 0 && index > lastLedger;
+  } catch { /* Keep the outcome unknown. */ }
+  if (expired) {
+    const late = await lookup();
+    if (late?.result) return late;
+    if (late === "missing") fail("REJECTED", "transaction expired without application", { hash, notApplied: true });
+  }
+  const code = error?.data?.engine_result ?? error?.result?.engine_result ??
+    error?.message;
+  const cause = typeof code === "string" && /^(?:tem|tef|tel)[A-Z_]{3,64}$/.test(code) ? code : undefined;
+  if (cause?.startsWith("tem")) fail("REJECTED", "malformed transaction", { hash, notApplied: true, cause });
+  fail("UNKNOWN_OUTCOME", "look up the transaction before retrying", { hash, unknownOutcome: true, cause });
+}
+
+async function waitFor(client, blob, hash, lastLedger) {
   let res;
   try { res = await client.submitAndWait(blob); }
-  catch (e) {
-    // a dropped connection after sending: the outcome is unknown. Say so, and give the hash to look up before retrying.
-    if (!DEFINITE.test(String(e.message))) {
-      throw new RdeError("UNKNOWN_OUTCOME", `transaction ${hash} may or may not have gone through: look it up before retrying`, { unknownOutcome: true, hash });
-    }
-    throw new RdeError("REJECTED", `transaction ${hash} was not applied`, { hash, cause: e.message });
-  }
-  const meta = res.result.meta;
-  // an answer that isn't from a validated ledger isn't final: treat it exactly like a lost answer
-  if (res.result.validated !== true || !meta || typeof meta !== "object") fail("UNKNOWN_OUTCOME", `transaction ${hash} has no validated result yet: look it up before retrying`, { unknownOutcome: true, hash });
-  if (meta.TransactionResult !== "tesSUCCESS") fail("TX_FAILED", `transaction ${hash} failed with ${meta.TransactionResult}`, { hash, result: meta.TransactionResult });
+  catch (error) { res = await afterError(client, hash, lastLedger, error); }
+  const meta = res?.result?.meta;
+  if (res?.result?.validated !== true || typeof meta?.TransactionResult !== "string" ||
+      (res.result.hash != null && res.result.hash !== hash))
+    fail("UNKNOWN_OUTCOME", "no validated result for this transaction", { hash, unknownOutcome: true });
+  if (meta.TransactionResult !== "tesSUCCESS")
+    fail("TX_FAILED", "validated transaction failed", { hash, result: meta.TransactionResult });
   return res.result;
 }
 /** Fill in, check, sign and submit; resolves only with a validated tesSUCCESS. */
@@ -113,13 +143,13 @@ export async function submit(client, wallet, tx) {
   if (!Number.isSafeInteger(prepared.LastLedgerSequence)) fail("NO_EXPIRY", "transaction has no LastLedgerSequence");
   if (!(BigInt(prepared.Fee) <= MAX_FEE_DROPS)) fail("FEE_TOO_HIGH", `fee ${prepared.Fee} drops is above the ${MAX_FEE_DROPS}-drop limit: the network is congested or the server is misbehaving`);
   const signed = wallet.sign(prepared);
-  const result = await waitFor(client, signed.tx_blob, signed.hash);
+  const result = await waitFor(client, signed.tx_blob, signed.hash, prepared.LastLedgerSequence);
   return { ...result, hash: signed.hash, sequence: prepared.Sequence };
 }
 /** Submit an already fully signed transaction blob; resolves only with a validated tesSUCCESS. */
 export async function submitBlob(client, blob) {
   const hash = xrpl.hashes.hashSignedTx(blob);
-  const result = await waitFor(client, blob, hash);
+  const result = await waitFor(client, blob, hash, xrpl.decode(blob).LastLedgerSequence);
   return { ...result, hash };
 }
 /** The XRP (in drops) one account gained or lost in a validated transaction's metadata. */
