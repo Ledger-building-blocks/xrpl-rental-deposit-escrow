@@ -76,8 +76,8 @@ The ledger shows the four account addresses and the signer list, the deposit amo
 
 ## How it's been tested
 
-- 26 honest-use checks and 8 setup checks.
-- Five rounds of deliberate attacks (113 attacks), each run after the last round's fixes. 18 problems were found and fixed; the fifth round found two minor ones and nothing serious. The rounds are in [`SECURITY-LOG.md`](SECURITY-LOG.md), the fixes in [`CHANGELOG.md`](CHANGELOG.md).
+- 27 honest-use checks and 8 setup checks.
+- Six rounds of deliberate attacks (119 attacks), each run after the last round's fixes. 18 problems were found and fixed; the fifth round found two minor ones and nothing serious, and the sixth (an attack for every check no test was watching) found none. The rounds are in [`SECURITY-LOG.md`](SECURITY-LOG.md), the fixes in [`CHANGELOG.md`](CHANGELOG.md).
 - Testnet checks of the three stories and the main failure paths, on every push.
 - CI runs lint, all tests and `npm audit` on every push and pull request, with read-only permissions. Dependencies are pinned and locked; install scripts don't run.
 

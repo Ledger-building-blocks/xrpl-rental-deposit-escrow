@@ -20,3 +20,7 @@ The Testnet checks send the main failure paths straight to the ledger, without t
 ## Known limits
 
 These are design choices, stated in the README, not open problems: the arbiter plus one side can settle without the other; a leaked release secret can move the deposit into the settlement account early (it still needs two signatures to leave); reads trust one server; and the example one-time ID store is in memory.
+
+## Round 6 (Dec 23): the checks no test was watching
+
+Round 6 (Dec 23, `test/attacks6.test.js`): the checks no test was watching. Every fail-closed check in the code was switched off, one at a time, and the whole suite run. A check that could be switched off without a test failing got an attack of its own. No hole was found. 6 attacks, all blocked; 1 honest check. Each new attack was run with its check off (it got through) and on (blocked).

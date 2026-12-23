@@ -2,6 +2,10 @@
 
 Every fix here was found by a round of deliberate attacks against the code, run after the previous round's fixes. Problems are described only after they're fixed, in general terms, and each fix comes with a test that proves it (`test/attacksN.test.js`). The rounds themselves are summarised in [`SECURITY-LOG.md`](SECURITY-LOG.md).
 
+## Round 6: the checks no test was watching (December 2026)
+
+Round 6 (Dec 23, `test/attacks6.test.js`): the checks no test was watching. Every fail-closed check in the code was switched off, one at a time, and the whole suite run. A check that could be switched off without a test failing got an attack of its own. No hole was found. 6 attacks, all blocked; 1 honest check. Each new attack was run with its check off (it got through) and on (blocked).
+
 ## Lying-server guard (December 2026, second note)
 
 Lying-server guard replaced with the stronger version the home, recall, stolen-item and vehicle add-ons already carry (Dec 23, `blocks/ledger-quorum.js`). Found by comparing the two versions: the one here compared a paged list page by page and followed the first server's paging cursor, so a lying first server could end an account's history or its list of escrows early, and the answer still came back as agreed by both servers (measured: 1 of 2 entries returned, no error). Each server is now paged to the end on its own and the complete lists must match. The stronger version also refuses servers on different networks, servers whose latest ledgers are far apart or far from this computer's clock, and an unsigned submit. `test/ledger-quorum.test.js` now runs 40 attacks, 6 of them on paged lists.
