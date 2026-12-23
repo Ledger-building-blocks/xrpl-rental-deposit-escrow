@@ -155,6 +155,7 @@ export async function submitBlob(client, blob) {
 }
 /** The XRP (in drops) one account gained or lost in a validated transaction's metadata. */
 export function xrpChange(meta, account) {
+  if (!meta || typeof meta !== "object" || !Array.isArray(meta.AffectedNodes)) fail("BAD_SERVER", "a transaction's metadata is missing or malformed");
   for (const c of xrpl.getBalanceChanges(meta)) if (c.account === account)
     for (const b of c.balances) if (b.currency === "XRP" && !b.issuer) return BigInt(xrpl.xrpToDrops(b.value.replace(/^-/, ""))) * (b.value.startsWith("-") ? -1n : 1n);
   return 0n;

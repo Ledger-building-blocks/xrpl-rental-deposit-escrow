@@ -2,6 +2,10 @@
 
 Every fix here was found by a round of deliberate attacks against the code, run after the previous round's fixes. Problems are described only after they're fixed, in general terms, and each fix comes with a test that proves it (`test/attacksN.test.js`). The rounds themselves are summarised in [`SECURITY-LOG.md`](SECURITY-LOG.md).
 
+## Garbage-in check, second pass (December 2026)
+
+Garbage-in check, second pass (Dec 23): a transaction whose metadata a server left out or mangled is now refused as `BAD_SERVER` wherever the money that moved is read from it. Before, it crashed inside a library call. Found by comparing the shared helper across the add-ons that carry it: two already had this refusal, five didn't.
+
 ## Lying-server tests (December 2026)
 
 Lying-server tests (Dec 23, `test/ledger-quorum.test.js`): 7 more attacks, for checks that could be switched off without any test failing (a server that reports no validated ledger, a transaction that isn't validated on any server, a payment the second server never shows). All blocked; no hole found.
