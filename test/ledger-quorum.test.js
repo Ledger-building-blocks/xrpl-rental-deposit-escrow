@@ -66,6 +66,11 @@ await control("Three honest servers agree on history and objects", async () => {
 await control("Honest servers that differ only in harmless details (software version, fee, ledgers held) are accepted", async () => {
   const q = Q({ build: "2.3.0", fee: "10" }, { build: "2.4.1", fee: "12", complete: "500-1000" }); return (await q.request({ command: "server_info" })).result.info.network_id === 1 && !!(await q.request({ command: "fee" })).result; });
 await control("A real 'not found' that every server agrees on is passed on as the same error", async () => { try { await read(Q({ noAccount: true }, { noAccount: true }), "account_info"); return false; } catch (e) { return e.data && e.data.error === "actNotFound"; } });
+// go-public sweep (Dec 23): checks that could be switched off without any test failing
+for (const [what, v] of [["zero", 0], ["a negative number", -5], ["text", "soon"], ["nothing", null]]) await attack(`One server reports ${what} as its validated ledger, and reads are pinned to that`, async () => (await read(Q({}, { validated: v }), "account_info")).result);
+await attack("Every server shows a transaction that isn't validated yet, and it is read as final", async () => (await read(Q({ txValidated: false }, { txValidated: false }), "tx", { transaction: H })).result);
+await attack("After a payment is sent, the second server never shows it, and the result is trusted anyway", async () => (await Q({}, { noTx: true }).submitAndWait("blob")).result);
+await attack("The first server reports a sent payment with no final result, and it is passed on as done", async () => { const a = server(); a.submitAndWait = async () => ({ result: { hash: H, validated: true } }); return (await quorumClient([a, server()]).submitAndWait("blob")).result; });
 await control("A payment every server confirms goes through, and a failed one is reported as failed by all", async () => {
   const ok = (await Q({}, {}).submitAndWait("blob")).result.meta.TransactionResult === "tesSUCCESS";
   const failed = (await Q({ submitResult: "tecNO_DST" }, { txResult: "tecNO_DST" }).submitAndWait("blob")).result.meta.TransactionResult === "tecNO_DST"; return ok && failed; });

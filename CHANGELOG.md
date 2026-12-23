@@ -2,6 +2,10 @@
 
 Every fix here was found by a round of deliberate attacks against the code, run after the previous round's fixes. Problems are described only after they're fixed, in general terms, and each fix comes with a test that proves it (`test/attacksN.test.js`). The rounds themselves are summarised in [`SECURITY-LOG.md`](SECURITY-LOG.md).
 
+## Lying-server tests (December 2026)
+
+Lying-server tests (Dec 23, `test/ledger-quorum.test.js`): 7 more attacks, for checks that could be switched off without any test failing (a server that reports no validated ledger, a transaction that isn't validated on any server, a payment the second server never shows). All blocked; no hole found.
+
 ## Garbage-in check (December 2026)
 
 `sameSecret` no longer says two missing values, two empty strings or two non-strings are the same secret (`test/garbage.test.js`). No caller passed it such values; this closes it at the helper.
