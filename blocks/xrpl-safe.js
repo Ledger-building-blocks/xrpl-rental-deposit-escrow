@@ -61,7 +61,8 @@ export function toRippleTime(t, what = "time") {
 }
 /** Equal-length byte or hex comparison that takes the same time wherever the first difference is. */
 export function sameSecret(a, b) {
-  const A = Buffer.from(String(a).toUpperCase()), B = Buffer.from(String(b).toUpperCase());
+  if (typeof a !== "string" || typeof b !== "string" || !a.length) return false;   // nothing is never "the same secret"
+  const A = Buffer.from(a.toUpperCase()), B = Buffer.from(b.toUpperCase());
   return A.length === B.length && timingSafeEqual(A, B);
 }
 
