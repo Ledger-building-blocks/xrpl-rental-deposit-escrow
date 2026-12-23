@@ -96,7 +96,7 @@ const client = quorumClient([
 await client.connect();
 ```
 
-Every read is pinned to the same validated ledger on all the servers, and the answers must match or the read stops with an error. A submitted transaction's final result is confirmed on the other servers too. The same server given twice is refused. `test/ledger-quorum.test.js` runs 27 lying-server attacks against it (hidden records, invented records, a wrong balance, a server that is behind, a different network), all blocked.
+Every read is pinned to the same validated ledger on all the servers, and the answers must match or the read stops with an error. A submitted transaction's final result is confirmed on the other servers too. The same server given twice is refused. `test/ledger-quorum.test.js` runs 40 lying-server attacks against it (hidden records, invented records, a wrong balance, a server that is behind, a different network), all blocked.
 
 ## Future tech
 

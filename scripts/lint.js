@@ -12,7 +12,9 @@ for (const f of files) {
   if (/\beval\s*\(|new Function\s*\(/.test(src)) problems.push(`${f}: dynamic code (eval / new Function)`);
   if (f.startsWith("blocks/")) {
     const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
-    if (/Date\.now\(\)|new Date\(\)/.test(code)) problems.push(`${f}: uses the local clock (use ledger close time)`);
+    // One file may read this computer's clock: the lying-server guard compares each server's newest ledger with it,
+    // because a server stuck in the past is one way to lie. Nothing about money or deadlines is decided from it.
+    if (f !== "blocks/ledger-quorum.js" && /Date\.now\(\)|new Date\(\)/.test(code)) problems.push(`${f}: uses the local clock (use ledger close time)`);
     if (/Math\.random/.test(code)) problems.push(`${f}: uses Math.random (use a crypto random source)`);
     if (/parseFloat|toFixed\(/.test(code)) problems.push(`${f}: floating-point money handling`);
     if (/console\.(log|error|warn|info)/.test(code)) problems.push(`${f}: writes to the console (use the redacting logger)`);

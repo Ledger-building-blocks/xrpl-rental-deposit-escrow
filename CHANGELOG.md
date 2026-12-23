@@ -2,6 +2,10 @@
 
 Every fix here was found by a round of deliberate attacks against the code, run after the previous round's fixes. Problems are described only after they're fixed, in general terms, and each fix comes with a test that proves it (`test/attacksN.test.js`). The rounds themselves are summarised in [`SECURITY-LOG.md`](SECURITY-LOG.md).
 
+## Lying-server guard (December 2026, second note)
+
+Lying-server guard replaced with the stronger version the home, recall, stolen-item and vehicle add-ons already carry (Dec 23, `blocks/ledger-quorum.js`). Found by comparing the two versions: the one here compared a paged list page by page and followed the first server's paging cursor, so a lying first server could end an account's history or its list of escrows early, and the answer still came back as agreed by both servers (measured: 1 of 2 entries returned, no error). Each server is now paged to the end on its own and the complete lists must match. The stronger version also refuses servers on different networks, servers whose latest ledgers are far apart or far from this computer's clock, and an unsigned submit. `test/ledger-quorum.test.js` now runs 40 attacks, 6 of them on paged lists.
+
 ## Garbage-in check, second pass (December 2026)
 
 Garbage-in check, second pass (Dec 23): a transaction whose metadata a server left out or mangled is now refused as `BAD_SERVER` wherever the money that moved is read from it. Before, it crashed inside a library call. Found by comparing the shared helper across the add-ons that carry it: two already had this refusal, five didn't.
