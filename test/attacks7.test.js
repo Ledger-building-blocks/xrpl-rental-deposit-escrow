@@ -110,6 +110,28 @@ await control("A held release to both sides, cut short after the first payment, 
   const r = await de.submitPayouts(c.L, { proposal: h, combined: de.combineSignatures(h, hs, c.terms), terms: c.terms });
   return r.length === 1 && bal(c.L, c.tenant) - t0 === 1200000000n && bal(c.L, c.landlord) - l0 === 800000000n;
 });
+await attack("held", "A stranger floods the settlement account with dust payments until its history can't be read, and the check gives up and allows the release", async () => {
+  const c = await lease(); toSettleWindow(c);
+  await settleSplit(c, c.lz, c.terms, c.ref, "1500000000", "500000000");
+  const real = c.L.request.bind(c.L), dust = { tx_json: { TransactionType: "Payment", Account: wallet(c.L).address, Destination: c.s.address, Amount: "1", Fee: "10", Sequence: 5 }, meta: { TransactionResult: "tesSUCCESS", AffectedNodes: [] }, validated: true, ledger_index: c.L.index };
+  let pages = 0; c.L.request = async q => { if (q.command === "account_tx" && q.account === c.s.address && pages++ < 60) return { result: { transactions: Array(200).fill(dust), marker: { i: 0 } } }; return real(q); };
+  return !(await refusedWith("TOO_MUCH_HISTORY", () => de.proposeSettlement(c.L, { ref: c.ref, terms: c.terms, toTenantDrops: "0", toLandlordDrops: "300000", kind: "held" })));
+});
+await control("The same flood, with an honest held share: reading further (historyPages) gets past the dust and the share is paid", async () => {
+  const c = await lease(); toSettleWindow(c);
+  await settleSplit(c, c.lz, c.terms, c.ref, "1200000000", "800000000", [c.landlord]);
+  const real = c.L.request.bind(c.L), dust = { tx_json: { TransactionType: "Payment", Account: wallet(c.L).address, Destination: c.s.address, Amount: "1", Fee: "10", Sequence: 5 }, meta: { TransactionResult: "tesSUCCESS", AffectedNodes: [] }, validated: true, ledger_index: c.L.index };
+  c.L.request = async q => {
+    if (q.command === "account_tx" && q.account === c.s.address && q.marker && q.marker.dust !== undefined && q.marker.dust < 60) return { result: { transactions: Array(200).fill(dust), marker: { dust: q.marker.dust + 1 } } };
+    if (q.command === "account_tx" && q.account === c.s.address && !q.marker) return { result: { transactions: Array(200).fill(dust), marker: { dust: 1 } } };
+    if (q.command === "account_tx" && q.account === c.s.address) return real({ ...q, marker: undefined });
+    return real(q); };
+  const l0 = bal(c.L, c.landlord), o = { historyPages: 100 };
+  const h = await de.proposeSettlement(c.L, { ref: c.ref, terms: c.terms, toTenantDrops: "0", toLandlordDrops: "800000000", kind: "held", ...o });
+  const hs = [await de.signSettlement(c.L, h, c.landlord, c.terms, o), await de.signSettlement(c.L, h, c.arb, c.terms, o)];
+  await de.payHeld(c.L, wallet(c.L), { proposal: h, signatures: hs, terms: c.terms, ...o });
+  return bal(c.L, c.landlord) - l0 === 800000000n;
+});
 await control("A share that was held is released in full later, in two parts, and nothing more", async () => {
   const c = await lease(); toSettleWindow(c);
   await settleSplit(c, c.lz, c.terms, c.ref, "1200000000", "800000000", [c.landlord]);

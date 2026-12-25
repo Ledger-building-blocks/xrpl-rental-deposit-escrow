@@ -27,4 +27,4 @@ Round 6 (Dec 23, `test/attacks6.test.js`): the checks no test was watching. Ever
 
 ## Attack round 7 (Dec 25): outside review
 
-Attack round 7 (Dec 25, `test/attacks7.test.js`): a second AI was given the repo cold. 17 attacks, 12 got through before the fixes: held releases paying more than was left of a lease (out of the fee float, or out of another lease's deposit in a shared settlement account), one account agreeing with itself on photos, and a release secret's inner bytes reaching a log. In this file a crash counts as "got through", and a refusal counts only with the right error code. The fixes are in the changelog.
+Attack round 7 (Dec 25, `test/attacks7.test.js`): a second AI was given the repo cold. 18 attacks, 13 got through before the fixes: held releases paying more than was left of a lease (out of the fee float, or out of another lease's deposit in a shared settlement account), one account agreeing with itself on photos, and a release secret's inner bytes reaching a log. In this file a crash counts as "got through", and a refusal counts only with the right error code. The fixes are in the changelog.
