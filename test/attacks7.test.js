@@ -232,6 +232,12 @@ await control("Payouts left unsent after the release are sent later, in full", a
   return r.length === 2 && bal(c.L, c.landlord) - l0 === 500000000n;
 });
 
+/* ---------- dates ---------- */
+{ const c = await lease(), mk = leaseEnd => de.makeTerms({ leaseId: c.terms.leaseId, tenant: c.tenant.address, landlord: c.landlord.address, arbiter: c.arb.address, settlementAccount: c.s.address, amountDrops: "1000000", condition: c.terms.condition, leaseEnd });
+  for (const bad of ["2031-02-31T00:00:00Z", "2031-04-31T12:00:00Z", "2031-06-10T24:30:00Z"])
+    await attack("dates", `A lease end written as ${bad} is accepted (and moved to another day)`, async () => !(await refusedWith("BAD_INPUT", async () => mk(bad))));
+  await control("A real lease end is read to the second", async () => mk("2031-03-03T00:00:00Z").finishAfter === Date.UTC(2031, 2, 3) / 1000 - 946684800); }
+
 const t = results.filter(v => v !== "BLOCKED").length, b = controls.filter(x => !x).length;
 console.log(`\nRound 7: ${results.length} attacks: ${results.length - t} blocked, ${t} got through · ${controls.length} honest checks: ${controls.length - b} work`);
 process.exit(t || b ? 1 : 0);

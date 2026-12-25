@@ -4,12 +4,13 @@ Every fix here was found by a round of deliberate attacks against the code, run 
 
 ## Round 7: outside review (December 2026)
 
-A second AI was given this repo cold and asked to break it (Dec 24-25). 18 new attacks, 13 got through before these fixes.
+A second AI was given this repo cold and asked to break it (Dec 24-25). 21 new attacks, 16 got through before these fixes.
 
 - **A held release could pay more than was left of the lease.** A release of money waiting in the settlement account was capped only at the lease's original deposit and at the account's whole balance. After a lease was paid in full, a held proposal against it could pay again: up to about 0.5 XRP out of the fee float, or, where two leases shared one settlement account, the other lease's whole deposit. Now everything the settlement account has sent since the lease's deposit arrived is counted against that lease, and a release can't be proposed, signed or paid beyond what is left. The same limit applies when unsent payouts are sent later. The count reads the settlement account's history, which anyone can lengthen by sending it dust: the read then stops with `TOO_MUCH_HISTORY` (it never guesses), and `historyPages` lets the caller read further.
 - **One settlement account per lease.** This was always the design; it is now stated in the README. With a shared account each lease's count includes the other's payouts, so an honest release may be refused, but none can be overpaid.
 - **One account could "agree" with itself on photos.** Naming the same account as tenant and landlord gave a two-party agreement. Each role must be its own account now, and an agreement needs anchors from two different accounts.
 - **Log redaction.** The bare 32 bytes inside a release secret, quoted in a sentence, weren't redacted. `createLogger(sink, { secrets })` now strikes known secrets (and the bytes inside them) wherever they appear.
+- **Dates that don't exist.** A lease end written as Feb 31 was moved to March 3 without a word. Refused now.
 - Four checks no test was watching now have attacks: the deposit's condition in the landlord's check, that the arbiter's confirmation is validated, the balance check before payouts, and that the release delivered the exact deposit.
 
 ## Round 6: the checks no test was watching (December 2026)

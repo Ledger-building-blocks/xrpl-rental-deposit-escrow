@@ -54,7 +54,13 @@ export function checkInt(v, what, min, max) {
 export function toRippleTime(t, what = "time") {
   let unix;
   if (typeof t === "number" && Number.isSafeInteger(t)) unix = t;
-  else if (typeof t === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.test(t)) unix = Math.floor(Date.parse(t) / 1000);
+  else if (typeof t === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.test(t)) {
+    // outside review (Dec 24-25): Date.parse quietly moves a day that doesn't exist (Feb 31 becomes Mar 3), so a date
+    // could land three days later than written with no error. The date must be a real one.
+    const [y, m, d] = t.slice(0, 10).split("-").map(Number), real = new Date(Date.UTC(y, m - 1, d));
+    if (real.getUTCFullYear() !== y || real.getUTCMonth() !== m - 1 || real.getUTCDate() !== d || Number(t.slice(11, 13)) > 23 || Number(t.slice(14, 16)) > 59) fail("BAD_INPUT", `${what} isn't a real date and time`);
+    unix = Math.floor(Date.parse(t) / 1000);
+  }
   else fail("BAD_INPUT", `${what} must be unix seconds or an ISO date with a time zone`);
   if (!Number.isSafeInteger(unix) || unix <= RIPPLE_EPOCH || unix > RIPPLE_EPOCH + 4_000_000_000) fail("BAD_INPUT", `${what} is out of range`);
   return unix - RIPPLE_EPOCH;
