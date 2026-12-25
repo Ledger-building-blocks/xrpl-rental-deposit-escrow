@@ -2,6 +2,10 @@
 
 Every fix here was found by a round of deliberate attacks against the code, run after the previous round's fixes. Problems are described only after they're fixed, in general terms, and each fix comes with a test that proves it (`test/attacksN.test.js`). The rounds themselves are summarised in [`SECURITY-LOG.md`](SECURITY-LOG.md).
 
+## Round 8: a fresh round on the new code (December 25, 2026)
+
+`test/attacks8.test.js`: 18 attacks, 2 honest checks, aimed at the count of what is left of a lease that the outside review's fixes added. They try to start the count at the wrong point (a failed second release, another lease's release, some other transaction named as the release), to move the held money out another way before releasing it again, and to feed the count bad limits. Nothing got through; no code changed.
+
 ## Round 7: outside review (December 2026)
 
 A second AI was given this repo cold and asked to break it (Dec 24-25). 21 new attacks, 16 got through before these fixes.

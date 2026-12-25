@@ -28,3 +28,7 @@ Round 6 (Dec 23, `test/attacks6.test.js`): the checks no test was watching. Ever
 ## Attack round 7 (Dec 25): outside review
 
 Attack round 7 (Dec 25, `test/attacks7.test.js`): a second AI was given the repo cold. 21 attacks, 16 got through before the fixes: held releases paying more than was left of a lease (out of the fee float, or out of another lease's deposit in a shared settlement account), one account agreeing with itself on photos, and a release secret's inner bytes reaching a log. In this file a crash counts as "got through", and a refusal counts only with the right error code. The fixes are in the changelog.
+
+## Round 8: a fresh round on the new code (December 25, 2026)
+
+`test/attacks8.test.js`: 18 attacks, 2 honest checks, aimed at the count of what is left of a lease that the outside review's fixes added. They try to start the count at the wrong point (a failed second release, another lease's release, some other transaction named as the release), to move the held money out another way before releasing it again, and to feed the count bad limits. Nothing got through; no code changed.
