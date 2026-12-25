@@ -24,3 +24,7 @@ These are design choices, stated in the README, not open problems: the arbiter p
 ## Round 6 (Dec 23): the checks no test was watching
 
 Round 6 (Dec 23, `test/attacks6.test.js`): the checks no test was watching. Every fail-closed check in the code was switched off, one at a time, and the whole suite run. A check that could be switched off without a test failing got an attack of its own. No hole was found. 6 attacks, all blocked; 1 honest check. Each new attack was run with its check off (it got through) and on (blocked).
+
+## Attack round 7 (Dec 25): outside review
+
+Attack round 7 (Dec 25, `test/attacks7.test.js`): a second AI was given the repo cold. 17 attacks, 12 got through before the fixes: held releases paying more than was left of a lease (out of the fee float, or out of another lease's deposit in a shared settlement account), one account agreeing with itself on photos, and a release secret's inner bytes reaching a log. In this file a crash counts as "got through", and a refusal counts only with the right error code. The fixes are in the changelog.

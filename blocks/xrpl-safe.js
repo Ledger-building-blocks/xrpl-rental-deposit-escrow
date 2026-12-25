@@ -217,6 +217,10 @@ export function redact(v, key = "", depth = 0) {
   return v;
 }
 /** One JSON line per event, with secrets redacted. */
-export function createLogger(sink = line => process.stdout.write(line + "\n")) {
-  return (event, fields = {}) => sink(JSON.stringify({ event, ...redact(fields) }, (_, x) => typeof x === "bigint" ? x.toString() : x));
+export function createLogger(sink = line => process.stdout.write(line + "\n"), { secrets = [] } = {}) {
+  // Known secrets (and, for a release secret, the bare 32 bytes inside it) are struck out wherever they appear, whatever
+  // the text around them looks like. Shapes alone can't catch a bare 32-byte value in a sentence without hiding hashes.
+  const known = secrets.filter(x => typeof x === "string" && x.length >= 16).flatMap(x => [x, ...(/^A0228020[0-9A-F]{64}$/i.test(x) ? [x.slice(8)] : [])]);
+  const strike = line => known.reduce((l, x) => l.split(x).join("[redacted]").split(x.toLowerCase()).join("[redacted]").split(x.toUpperCase()).join("[redacted]"), line);
+  return (event, fields = {}) => sink(strike(JSON.stringify({ event, ...redact(fields) }, (_, x) => typeof x === "bigint" ? x.toString() : x)));
 }

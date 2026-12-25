@@ -314,25 +314,62 @@ async function depositFinishedInto(client, ref, t, finishHash = null) {
     // checked by its hash: a long (or flooded) account history can't hide it
     checkHex(finishHash, 32, "finish transaction hash");
     let r; try { r = await client.request({ command: "tx", transaction: finishHash }); } catch (_) { return false; }
-    return isFinish(r.result.tx_json || r.result, r.result.meta, r.result.validated);
+    return isFinish(r.result.tx_json || r.result, r.result.meta, r.result.validated) && ledgerOf(r.result);
   }
   let marker;
   for (let page = 0; page < MAX_PAGES; page++) {
     const r = await client.request({ command: "account_tx", account: ref.owner, ledger_index_min: -1, ledger_index_max: -1, limit: 200, marker });
     for (const e of r.result.transactions || []) {
-      if (isFinish(e.tx_json || e.tx, e.meta, e.validated)) return true;
+      if (isFinish(e.tx_json || e.tx, e.meta, e.validated)) return ledgerOf(e);
     }
     marker = r.result.marker; if (!marker) break;
   }
   return false;
 }
+/** The validated ledger a transaction record is in (fails closed if the server doesn't say). */
+function ledgerOf(rec) {
+  const i = rec.ledger_index ?? rec.tx_json?.ledger_index ?? rec.tx?.ledger_index;
+  if (!Number.isSafeInteger(i) || i < 1) fail("BAD_SERVER", "the server didn't say which ledger the deposit's release is in");
+  return { ledger: i };
+}
+/** How much of THIS lease's deposit is still in the settlement account.
+    Outside review (Dec 24-25): a "held" release was only capped at the lease's original amount and at the account's
+    whole balance. So after a lease was paid out in full, a held proposal written against it could pay again: out of
+    the fee float, or, where two leases shared one settlement account, out of the OTHER lease's deposit.
+    Now every drop the settlement account has sent since this lease's deposit arrived is counted against the lease
+    (fees aside), and a release can't exceed what is left. Payouts of the proposal being checked (sequence
+    `ownFrom` and up) aren't counted against itself, so a payout run that was cut short can still be finished.
+    One settlement account shared by several leases is NOT supported: each lease's count then includes the others'
+    payouts, which can only refuse an honest release, never overpay one. */
+async function leaseRemaining(client, t, finish, ownFrom) {
+  let spent = 0n, marker;
+  for (let page = 0; ; page++) {
+    if (page >= MAX_PAGES) fail("TOO_MUCH_HISTORY", "the settlement account's history since the deposit arrived is too long to check what's left of it");
+    const r = await client.request({ command: "account_tx", account: t.settlementAccount, ledger_index_min: finish.ledger, ledger_index_max: -1, forward: true, limit: 200, marker });
+    if (!Array.isArray(r.result.transactions)) fail("BAD_SERVER", "the settlement account's history is missing or malformed");
+    for (const e of r.result.transactions) {
+      const tx = e.tx_json || e.tx;
+      if (!tx || e.validated !== true) fail("BAD_SERVER", "the settlement account's history holds an unvalidated or malformed entry");
+      if (tx.Account !== t.settlementAccount) continue;                       // money coming in doesn't count
+      if (Number.isSafeInteger(ownFrom) && Number.isSafeInteger(tx.Sequence) && tx.Sequence >= ownFrom) continue;
+      const out = -xrpChange(e.meta, t.settlementAccount) - BigInt(tx.Fee ?? 0);
+      if (out > 0n) spent += out;
+    }
+    marker = r.result.marker; if (!marker) break;
+  }
+  const left = BigInt(t.amountDrops) - spent;
+  return left > 0n ? left : 0n;
+}
 /** A "held" release only makes sense once the deposit has left escrow, and only for money really in the settlement account. */
-async function heldProblemsOrFail(client, ref, t, needDrops, finishHash = null) {
+async function heldProblemsOrFail(client, ref, t, needDrops, finishHash = null, { payDrops = needDrops, ownFrom = null } = {}) {
   await requireSettlementAccount(client, t.settlementAccount, t);
   if (await readDeposit(client, ref)) fail("NOT_FINISHED", "the deposit is still in escrow: propose a normal settlement");
-  if (!(await depositFinishedInto(client, ref, t, finishHash))) fail("NOT_FINISHED", "the deposit was never released into the settlement account (it was refunded, or not found: pass the finish transaction's hash)");
+  const finish = await depositFinishedInto(client, ref, t, finishHash);
+  if (!finish) fail("NOT_FINISHED", "the deposit was never released into the settlement account (it was refunded, or not found: pass the finish transaction's hash)");
   const { base, inc } = await reserves(client), s = await accountInfo(client, t.settlementAccount);
   if (BigInt(s.result.account_data.Balance) < base + inc + needDrops) fail("NOT_FUNDED", "the settlement account doesn't hold that much");
+  const left = await leaseRemaining(client, t, finish, ownFrom);
+  if (payDrops > left) fail("NOT_FUNDED", `only ${left} drops of this lease's deposit are still in the settlement account: a release can't pay more than that`);
 }
 
 const coreKeys = ["v", "kind", "leaseId", "owner", "sequence", "depositHash", "amountDrops", "settlementAccount", "toTenantDrops", "toLandlordDrops", "reasonHash", "startSequence", "lastLedgerSequence", "fee", "nonce"];
@@ -389,7 +426,11 @@ export async function proposeSettlement(client, { ref, terms, toTenantDrops, toL
   if (!KINDS.includes(kind)) fail("BAD_INPUT", `kind must be one of ${KINDS.join(", ")}`);
   checkAddress(ref?.owner, "deposit owner"); checkHex(ref?.hash, 32, "deposit hash");
   if (kind === "deposit") await depositOnLedgerOrFail(client, ref, t);
-  else await heldProblemsOrFail(client, { owner: ref.owner, sequence: ref.sequence }, t, 0n, finishHash);
+  else {
+    const pay = BigInt(checkDrops(toTenantDrops, "amount to tenant", { min: 0n })) + BigInt(checkDrops(toLandlordDrops, "amount to landlord", { min: 0n }));
+    if (pay < 1n || pay > BigInt(t.amountDrops)) fail("BAD_PROPOSAL", "a release of held money must be more than 0 and at most the deposit");
+    await heldProblemsOrFail(client, { owner: ref.owner, sequence: ref.sequence }, t, 0n, finishHash, { payDrops: pay });
+  }
   const [info, now, { baseFee }] = [await accountInfo(client, t.settlementAccount), await ledgerNow(client), await reserves(client)];
   const core = { v: 1, kind, leaseId: t.leaseId, owner: ref.owner, sequence: ref.sequence, depositHash: ref.hash.toUpperCase(), amountDrops: t.amountDrops,
     settlementAccount: t.settlementAccount, toTenantDrops: checkDrops(toTenantDrops, "amount to tenant", { min: 0n }),
@@ -408,7 +449,8 @@ export async function checkProposal(client, proposal, terms, { finishHash = null
   const t = checkTerms(terms), c = normalizeCore(proposal, t);
   const ref = { owner: c.owner, sequence: c.sequence, hash: c.depositHash };
   if (c.kind === "deposit") await depositOnLedgerOrFail(client, ref, t);
-  else await heldProblemsOrFail(client, ref, t, BigInt(c.toTenantDrops) + BigInt(c.toLandlordDrops) + BigInt(c.fee) * BigInt(c.txs.length), finishHash);
+  else await heldProblemsOrFail(client, ref, t, BigInt(c.toTenantDrops) + BigInt(c.toLandlordDrops) + BigInt(c.fee) * BigInt(c.txs.length), finishHash,
+    { payDrops: BigInt(c.toTenantDrops) + BigInt(c.toLandlordDrops), ownFrom: c.startSequence });
   const [info, now, { baseFee }] = [await accountInfo(client, t.settlementAccount), await ledgerNow(client), await reserves(client)];
   if (info.result.account_data.Sequence !== c.startSequence) fail("STALE_PROPOSAL", "the settlement account has moved on since this proposal was made: make a new one");
   if (c.lastLedgerSequence < now.index + 20) fail("STALE_PROPOSAL", "this proposal is about to expire: make a new one");
@@ -505,7 +547,8 @@ const PAYEE_REFUSED = ["tecDST_TAG_NEEDED", "tecNO_PERMISSION", "tecNO_DST", "te
 export async function submitPayouts(client, { proposal, combined, terms, finishHash = null }, { log } = {}) {
   const t = checkTerms(terms), c = normalizeCore(proposal, t);
   if (await readDeposit(client, { owner: c.owner, sequence: c.sequence })) fail("NOT_FINISHED", "the deposit is still in escrow: use settle()");
-  if (!(await depositFinishedInto(client, { owner: c.owner, sequence: c.sequence }, t, finishHash))) fail("NOT_FINISHED", "the deposit was never released into the settlement account (it was refunded): these payouts can't be used");
+  const finish = await depositFinishedInto(client, { owner: c.owner, sequence: c.sequence }, t, finishHash);
+  if (!finish) fail("NOT_FINISHED", "the deposit was never released into the settlement account (it was refunded): these payouts can't be used");
   if (!combined || combined.proposalId !== c.proposalId || !Array.isArray(combined.blobs) || combined.blobs.length !== c.txs.length) fail("BAD_SIGNATURES", "these signatures are for a different proposal");
   // Payouts already applied (their sequence is used up) are skipped, so a payout run cut short can be finished safely.
   const { base, inc } = await reserves(client), s = await accountInfo(client, t.settlementAccount);
@@ -514,6 +557,10 @@ export async function submitPayouts(client, { proposal, combined, terms, finishH
   if (todo[0][0].Sequence !== seq) fail("STALE_PROPOSAL", "the settlement account has moved on since this proposal was made");
   const need = base + inc + todo.reduce((n, [tx]) => n + BigInt(tx.Amount) + BigInt(tx.Fee), 0n);
   if (BigInt(s.result.account_data.Balance) < need) fail("NOT_FUNDED", "the settlement account doesn't hold the money to pay these out (it was refunded, or already paid out)");
+  // ...and they are paid only out of what is left of THIS lease's deposit (see leaseRemaining): never the fee float,
+  // never another lease's money.
+  const left = await leaseRemaining(client, t, finish, c.startSequence), total = c.txs.reduce((n, tx) => n + BigInt(tx.Amount), 0n);
+  if (total > left) fail("NOT_FUNDED", `only ${left} drops of this lease's deposit are still in the settlement account: these payouts would pay out more`);
   const out = [];
   for (const [tx, blob] of todo) {
     const d = xrpl.decode(blob), { Signers, ...bare } = d;

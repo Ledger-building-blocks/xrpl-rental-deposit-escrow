@@ -2,6 +2,16 @@
 
 Every fix here was found by a round of deliberate attacks against the code, run after the previous round's fixes. Problems are described only after they're fixed, in general terms, and each fix comes with a test that proves it (`test/attacksN.test.js`). The rounds themselves are summarised in [`SECURITY-LOG.md`](SECURITY-LOG.md).
 
+## Round 7: outside review (December 2026)
+
+A second AI was given this repo cold and asked to break it (Dec 24-25). 17 new attacks, 12 got through before these fixes.
+
+- **A held release could pay more than was left of the lease.** A release of money waiting in the settlement account was capped only at the lease's original deposit and at the account's whole balance. After a lease was paid in full, a held proposal against it could pay again: up to about 0.5 XRP out of the fee float, or, where two leases shared one settlement account, the other lease's whole deposit. Now everything the settlement account has sent since the lease's deposit arrived is counted against that lease, and a release can't be proposed, signed or paid beyond what is left. The same limit applies when unsent payouts are sent later.
+- **One settlement account per lease.** This was always the design; it is now stated in the README. With a shared account each lease's count includes the other's payouts, so an honest release may be refused, but none can be overpaid.
+- **One account could "agree" with itself on photos.** Naming the same account as tenant and landlord gave a two-party agreement. Each role must be its own account now, and an agreement needs anchors from two different accounts.
+- **Log redaction.** The bare 32 bytes inside a release secret, quoted in a sentence, weren't redacted. `createLogger(sink, { secrets })` now strikes known secrets (and the bytes inside them) wherever they appear.
+- Four checks no test was watching now have attacks: the deposit's condition in the landlord's check, that the arbiter's confirmation is validated, the balance check before payouts, and that the release delivered the exact deposit.
+
 ## Round 6: the checks no test was watching (December 2026)
 
 Round 6 (Dec 23, `test/attacks6.test.js`): the checks no test was watching. Every fail-closed check in the code was switched off, one at a time, and the whole suite run. A check that could be switched off without a test failing got an attack of its own. No hole was found. 6 attacks, all blocked; 1 honest check. Each new attack was run with its check off (it got through) and on (blocked).

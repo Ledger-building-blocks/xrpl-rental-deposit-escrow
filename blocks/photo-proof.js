@@ -139,6 +139,9 @@ export async function verifyAnchor(client, hash, { leaseId, parties }) {
 export async function readAnchors(client, { leaseId, parties, maxPages = MAX_PAGES, fromLedger = -1, toLedger = -1 }) {
   const lease = checkHex(leaseId, 32, "lease ID");
   if (!parties || typeof parties !== "object") fail("BAD_INPUT", "parties must name the accounts to read, e.g. { tenant, landlord }");
+  // Outside review (Dec 24-25): one account named under two roles "agreed" with itself. Each role is its own account.
+  const accounts = Object.values(parties);
+  if (new Set(accounts).size !== accounts.length) fail("BAD_INPUT", "each role must be a different account: one account can't agree with itself");
   const out = [];
   for (const [role, account] of Object.entries(parties)) {
     checkAddress(account, role);
@@ -162,7 +165,8 @@ export function photoAgreement(anchors, stage, roles = ["tenant", "landlord"]) {
   const seen = roles.map(() => new Map());                       // per role: commitment -> earliest anchor
   for (const a of anchors) { const i = roles.indexOf(a.role); if (i < 0 || a.stage !== stage) continue;
     const prev = seen[i].get(a.commitment); if (!prev || a.closeTime < prev.closeTime) seen[i].set(a.commitment, a); }
-  const both = [...seen[0].keys()].filter(c => seen[1].has(c))
+  if (!Array.isArray(roles) || roles.length !== 2 || roles[0] === roles[1]) fail("BAD_INPUT", "an agreement is between two different roles");
+  const both = [...seen[0].keys()].filter(c => seen[1].has(c) && seen[0].get(c).account !== seen[1].get(c).account)
     .map(c => ({ commitment: c, agreedAt: Math.max(seen[0].get(c).closeTime, seen[1].get(c).closeTime), anchors: { [roles[0]]: seen[0].get(c), [roles[1]]: seen[1].get(c) } }))
     .sort((a, b) => a.agreedAt - b.agreedAt);
   if (!both.length) {
