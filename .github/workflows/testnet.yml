@@ -1,9 +1,10 @@
 # The real XRPL Testnet: amendment check, then the happy and failure paths with fresh faucet wallets.
 # Read-only: no secrets (faucet wallets only), no write access, no install scripts.
 name: testnet
-# Manual-only for now, to save Actions minutes: run it from the Actions tab ("Run workflow").
-# It used to start on: push, workflow_dispatch.
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
