@@ -19,7 +19,20 @@ await client.connect();
 await requireTestNetwork(client);
 const log = process.env.VERBOSE ? createLogger() : () => {};
 const balance = async a => BigInt((await client.request({ command: "account_info", account: a, ledger_index: "validated" })).result.account_data.Balance);
-const refusedByLedger = (codes, fn) => fn().then(() => false, e => codes.some(c => String(e.result || e.cause || e.message).includes(c)) || (process.env.WHY && console.log("   got:", e.code, e.result || e.cause || e.message), false));
+/* True when the ledger refused the transaction in one of the expected ways. Anything else is printed, so a failed run
+   says what the ledger answered: a transaction that was applied, or a refusal of another kind (an unknown outcome is
+   not a refusal). The library reports a transaction that expired without ever being applied as REJECTED. */
+const refusedByLedger = (codes, fn) => fn().then(
+  r => { console.log("   NOT refused: the ledger applied it" + (r && r.hash ? " (" + r.hash + ")" : "")); return false; },
+  e => { const said = [e.code, e.result, e.cause, e.message].filter(x => typeof x === "string").join(" | ");
+    if (codes.some(c => said.includes(c))) return true;
+    console.log("   refused, but not as expected: " + said); return false; });
+/** The shared account's balance and sequence number on the validated ledger. */
+const snap = async account => { const d = (await client.request({ command: "account_info", account, ledger_index: "validated" })).result.account_data; return `balance ${d.Balance}, sequence ${d.Sequence}`; };
+/** A refusal that is also checked on the ledger itself: the shared account must be exactly as it was. */
+const refusedAndUntouched = async (account, codes, fn) => { const before = await snap(account), refused = await refusedByLedger(codes, fn), after = await snap(account);
+  if (after !== before) { console.log(`   the shared account changed: ${before} -> ${after}`); return false; }
+  return refused; };
 
 const am = await checkAmendments(client);
 console.log("amendments:", JSON.stringify(am));
@@ -38,10 +51,10 @@ await attack("ledger", "Refunding before the grace period is over", () =>
   refusedByLedger(["tecNO_PERMISSION"], () => submit(client, w.landlord, { TransactionType: "EscrowCancel", Account: w.landlord.address, Owner: F.ref.owner, OfferSequence: F.ref.sequence })).then(r => !r));
 // a ledger rejection (tef) is only final once the transaction's expiry ledger passes, so these take a minute each
 await attack("ledger", "The landlord sends a payment out of the settlement account with only their own key", () =>
-  refusedByLedger(["tefBAD_AUTH", "tefMASTER_DISABLED", "REJECTED"], () => submit(client, w.landlord, { TransactionType: "Payment", Account: S, Destination: w.landlord.address, Amount: "1000000" })).then(r => !r));
+  refusedAndUntouched(S, ["tefBAD_AUTH", "tefMASTER_DISABLED", "REJECTED"], () => submit(client, w.landlord, { TransactionType: "Payment", Account: S, Destination: w.landlord.address, Amount: "1000000" })).then(r => !r));
 await attack("ledger", "The landlord multi-signs a payout alone (1 of the 2 signatures needed)", async () => {
   const tx = await client.autofill({ TransactionType: "Payment", Account: S, Destination: w.landlord.address, Amount: "1000000" }, 1);
-  return !(await refusedByLedger(["tefBAD_QUORUM", "REJECTED"], () => submitBlob(client, xrpl.multisign([w.landlord.sign(tx, true).tx_blob]))));
+  return !(await refusedAndUntouched(S, ["tefBAD_QUORUM", "REJECTED"], () => submitBlob(client, xrpl.multisign([w.landlord.sign(tx, true).tx_blob]))));
 });
 await waitForLedgerTime(client, F.terms.finishAfter);
 await attack("ledger", "The landlord finishes the escrow with a made-up release secret after the lease ends", () =>
