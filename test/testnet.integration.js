@@ -19,20 +19,31 @@ await client.connect();
 await requireTestNetwork(client);
 const log = process.env.VERBOSE ? createLogger() : () => {};
 const balance = async a => BigInt((await client.request({ command: "account_info", account: a, ledger_index: "validated" })).result.account_data.Balance);
-/* True when the ledger refused the transaction in one of the expected ways. Anything else is printed, so a failed run
-   says what the ledger answered: a transaction that was applied, or a refusal of another kind (an unknown outcome is
-   not a refusal). The library reports a transaction that expired without ever being applied as REJECTED. */
-const refusedByLedger = (codes, fn) => fn().then(
-  r => { console.log("   NOT refused: the ledger applied it" + (r && r.hash ? " (" + r.hash + ")" : "")); return false; },
-  e => { const said = [e.code, e.result, e.cause, e.message].filter(x => typeof x === "string").join(" | ");
-    if (codes.some(c => said.includes(c))) return true;
-    console.log("   refused, but not as expected: " + said); return false; });
+/* What became of a transaction: applied, refused in one of the expected ways, or something else (printed, so a failed
+   run says what the ledger answered). The library reports a transaction that expired without ever being applied as
+   REJECTED when the server can vouch for every ledger it could have been in, and as UNKNOWN_OUTCOME when it can't
+   (a public server without full history says "not found" without saying it looked everywhere). */
+const outcome = (codes, fn) => fn().then(r => ({ applied: true, hash: r && r.hash }),
+  e => { const said = [e.code, e.result, e.cause, e.message].filter(x => typeof x === "string").join(" | "); return { said, expected: codes.some(c => said.includes(c)), unknown: e.code === "UNKNOWN_OUTCOME" }; });
+/** True when the ledger refused the transaction in one of the expected ways. An unknown outcome is not a refusal. */
+const refusedByLedger = async (codes, fn) => { const o = await outcome(codes, fn);
+  if (o.applied) console.log("   NOT refused: the ledger applied it" + (o.hash ? " (" + o.hash + ")" : "")); else if (!o.expected) console.log("   refused, but not as expected: " + o.said);
+  return !!o.expected; };
+const validatedIndex = async () => Number((await client.request({ command: "ledger", ledger_index: "validated" })).result.ledger_index);
 /** The shared account's balance and sequence number on the validated ledger. */
 const snap = async account => { const d = (await client.request({ command: "account_info", account, ledger_index: "validated" })).result.account_data; return `balance ${d.Balance}, sequence ${d.Sequence}`; };
-/** A refusal that is also checked on the ledger itself: the shared account must be exactly as it was. */
-const refusedAndUntouched = async (account, codes, fn) => { const before = await snap(account), refused = await refusedByLedger(codes, fn), after = await snap(account);
+/** For a payout nobody may make alone. The proof is on the ledger itself: once the transaction can no longer be applied
+ *  (its 20-ledger expiry has passed), the shared account must be exactly as it was. What the library said about the
+ *  refusal is checked too, and an unknown outcome is accepted only with that proof. */
+const refusedAndUntouched = async (account, codes, fn) => {
+  const before = await snap(account), o = await outcome(codes, fn);
+  for (const from = await validatedIndex(); (await validatedIndex()) < from + 22;) await new Promise(r => setTimeout(r, 4000));
+  const after = await snap(account);
   if (after !== before) { console.log(`   the shared account changed: ${before} -> ${after}`); return false; }
-  return refused; };
+  if (o.applied) { console.log("   NOT refused: the ledger applied it" + (o.hash ? " (" + o.hash + ")" : "")); return false; }
+  if (o.expected) return true;
+  if (o.unknown) { console.log(`   the library reported an unknown outcome; on the ledger the shared account is untouched after the expiry (${after})`); return true; }
+  console.log("   refused, but not as expected: " + o.said); return false; };
 
 const am = await checkAmendments(client);
 console.log("amendments:", JSON.stringify(am));
