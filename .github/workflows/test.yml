@@ -1,8 +1,9 @@
 # Lint, every offline attack and honest-use check, and the dependency audit, on each push. Read-only: no secrets, no write access, no install scripts.
 name: tests
-# Manual-only for now, to save Actions minutes: run it from the Actions tab ("Run workflow").
-# It used to start on: push, pull_request.
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
