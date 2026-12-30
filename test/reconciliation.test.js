@@ -7,6 +7,7 @@ const missing = { data: { error: "txnNotFound" } };
 async function check(message, replies, index = 12) {
   let sends = 0, reads = 0;
   const client = {
+    pause: async () => { index = 13; },   // waiting: the ledger moves past the last one it was allowed in
     autofill: async () => ({ Fee: "12", LastLedgerSequence: 12, Sequence: 1 }),
     submitAndWait: async () => { sends++; throw new Error(message); },
     request: async q => {
@@ -26,7 +27,8 @@ async function check(message, replies, index = 12) {
 await control("recover validated result after disconnect", async () => await check("lost", [found]) === "final");
 await control("late validation wins over expiry", async () => await check("lost", [missing, found], 13) === "final");
 await control("confirmed absence after expiry", async () => await check("lost", [missing, missing], 13) === "absent");
-await control("malformed refusal", async () => await check("temMALFORMED", [missing]) === "absent");
+await control("malformed refusal, once its last ledger has passed", async () => await check("temMALFORMED", [missing, missing]) === "absent");
+await attack("reconciliation", "the server sends it on, then calls it malformed: reported as never applied, so it is sent again", async () => (await check("temMALFORMED", [missing, found])) !== "final");
 await control("validated failure", async () => await check("lost", [{result:{...found.result,meta:{TransactionResult:"tecFAILED_PROCESSING"}}}]) === "TX_FAILED");
 await attack("reconciliation", "unresolved at expiry boundary", async () => (await check("LastLedgerSequence", [missing])) !== "unknown");
 await control("unavailable lookup stays unknown", async () => await check("lost", [null, null], 13) === "unknown");

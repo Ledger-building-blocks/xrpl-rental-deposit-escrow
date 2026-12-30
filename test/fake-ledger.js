@@ -30,6 +30,7 @@ export class FakeLedger {
     }
   }
   fund(address, drops) { const a = this.acct(address, true); a.Balance += BigInt(drops); }
+  async pause() { this.advance(4); }   // waiting takes no real time here, but ledgers go by
   advance(seconds) { this.closeTime += seconds; this.index += 1; }
   acct(address, create = false) {
     if (!this.accounts.has(address) && create) this.accounts.set(address, { Account: address, Balance: 0n, Sequence: this.index, Flags: 0, RegularKey: undefined, signerList: null, owner: 0 });

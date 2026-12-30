@@ -113,22 +113,29 @@ async function afterError(client, hash, lastLedger, error) {
   }
   const first = await lookup();
   if (first?.result) return first;
-  let expired = false;
-  try {
-    const { result } = await client.request({ command: "ledger", ledger_index: "validated" });
-    const index = Number(result.ledger_index ?? result.ledger?.ledger_index);
-    expired = result.validated === true && Number.isSafeInteger(index) &&
-      Number.isSafeInteger(lastLedger) && lastLedger > 0 && index > lastLedger;
-  } catch { /* Keep the outcome unknown. */ }
-  if (expired) {
-    const late = await lookup();
-    if (late?.result) return late;
-    if (late === "missing") fail("REJECTED", "transaction expired without application", { hash, notApplied: true });
-  }
   const code = error?.data?.engine_result ?? error?.result?.engine_result ??
     error?.message;
   const cause = typeof code === "string" && /^(?:tem|tef|tel)[A-Z_]{3,64}$/.test(code) ? code : undefined;
-  if (cause?.startsWith("tem")) fail("REJECTED", "malformed transaction", { hash, notApplied: true, cause });
+  // "malformed" (tem) is one server's word, and it could have passed the transaction on before saying it. So the answer
+  // is waited for: once the last ledger it was allowed in has gone by, the ledger itself says (December 30)
+  const refused = cause?.startsWith("tem") === true;
+  const wait = () => typeof client.pause === "function" ? client.pause(3000) : new Promise(done => setTimeout(done, 3000));
+  let expired = false;
+  for (let turn = 0; ; turn++) {
+    try {
+      const { result } = await client.request({ command: "ledger", ledger_index: "validated" });
+      const index = Number(result.ledger_index ?? result.ledger?.ledger_index);
+      expired = result.validated === true && Number.isSafeInteger(index) &&
+        Number.isSafeInteger(lastLedger) && lastLedger > 0 && index > lastLedger;
+    } catch { /* Keep the outcome unknown. */ }
+    if (expired || !refused || turn >= 60) break;
+    await wait();
+  }
+  if (expired) {
+    const late = await lookup();
+    if (late?.result) return late;
+    if (late === "missing") fail("REJECTED", "transaction expired without application", { hash, notApplied: true, ...(cause ? { cause } : {}) });
+  }
   fail("UNKNOWN_OUTCOME", "look up the transaction before retrying", { hash, unknownOutcome: true, cause });
 }
 

@@ -7,6 +7,7 @@ Every fix here was found by a round of deliberate attacks against the code, run 
 Five AIs reviewed other add-ons that use the same helper files. What they found there is fixed here too, before this add-on gets a review of its own. The attacks are in the tests of the add-on each was found in; this add-on's own tests all pass with the new files.
 
 - **The several-servers guard** now says when a history is too long to read, and can give just the start of a list, so a reader with another way in can take it (`ledger-quorum.js`).
+- **"Refused" is one server's word.** A server could pass a payment on and then answer that it was malformed. That was read as "never sent", so it could be sent again. And when the look-up afterwards failed, that counted as "not there". Now the ledger itself is waited for (about a minute) until the transaction is found or can no longer land.
 
 ## Round 8: a fresh round on the new code (December 25, 2026)
 
